@@ -1,4 +1,4 @@
-Here is the complete, production-ready `README.md` for `ferrilint` incorporating the Fedora Copr installation instructions, core subcommands, and CI/SARIF usage examples:
+
 
 ```markdown
 # ferrilint

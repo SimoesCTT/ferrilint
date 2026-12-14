@@ -17,6 +17,14 @@ Features built-in CI profiles and native TOML security policy rules.
 
 %prep
 %autosetup -n %{name}-%{version} -p1
+mkdir -p .cargo
+cat > .cargo/config.toml <<'CARGO_EOF'
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+CARGO_EOF
 
 %build
 %set_build_flags

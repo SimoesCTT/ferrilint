@@ -95,9 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("[ferrilint] Scanning \"{:?}\" | Profile: {} | Active Ignore Rules: 3", path, profile);
             let mut targets = Vec::new();
             if path.is_file() {
-                targets.push(path);
+                targets.push(path.clone());
             } else if path.is_dir() {
-                for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
+                for entry in WalkDir::new(&path).into_iter().filter_map(|e| e.ok()) {
                     let p = entry.path();
                     if p.is_file() {
                         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
@@ -107,6 +107,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+            }
+            if targets.is_empty() {
+                eprintln!("[ferrilint] No .spec or .rpm targets found at {:?}", path);
+                std::process::exit(2);
             }
             println!("[INFO] Discovered {} target(s). Running parallel audit via Rayon...", targets.len());
             let results: Vec<(PathBuf, Result<String, String>)> = targets
@@ -147,6 +151,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             println!("\n[SUMMARY] Audit completed. {} error(s) found across {} target(s).", error_count, targets.len());
+            if error_count > 0 {
+                std::process::exit(1);
+            }
         }
         Commands::Policy { path, config, json, sarif } => {
             let policy = PolicyConfig::load_from_file(&config)?;
@@ -154,9 +161,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let mut files = Vec::new();
             if path.is_file() {
-                files.push(path);
+                files.push(path.clone());
             } else if path.is_dir() {
-                for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
+                for entry in WalkDir::new(&path).into_iter().filter_map(|e| e.ok()) {
                     let p = entry.path();
                     if p.is_file() {
                         files.push(p.to_path_buf());
@@ -171,6 +178,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
+            if targets.is_empty() {
+                eprintln!("[ferrilint] No ELF targets found at {:?}", path);
+                std::process::exit(2);
+            }
             println!("[INFO] Auditing {} extracted binary/ELF target(s) against policy...", targets.len());
             let violations = audit_binaries_parallel(&targets, &policy);
 
@@ -198,6 +209,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             println!("\n[SUMMARY] Policy audit completed. Found {} violation(s) across {} failing binary(s).", total_violations, violations.len());
+            if total_violations > 0 {
+                std::process::exit(1);
+            }
         }
         Commands::Spec { path } => {
             let content = fs::read_to_string(&path)?;
@@ -218,16 +232,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for w in &report.warnings {
                     println!("    - {}", w);
                 }
+                std::process::exit(1);
             }
         }
         Commands::Cpio { path } => {
             let data = fs::read(&path)?;
             let reader = CpioReader::new(&data);
+            let mut had_error = false;
             for entry in reader {
                 match entry {
                     Ok(e) => println!("{} ({} bytes, mode: {:o})", e.path, e.data.len(), e.mode),
-                    Err(err) => eprintln!("CPIO error: {:?}", err),
+                    Err(err) => {
+                        had_error = true;
+                        eprintln!("CPIO error: {:?}", err);
+                    }
                 }
+            }
+            if had_error {
+                std::process::exit(1);
             }
         }
         Commands::Elf { path } => {
@@ -242,7 +264,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("  Has RPATH:  {}", audit.has_rpath);
                     println!("  RUNPATH:    {:?}", audit.runpath);
                 }
-                Err(err) => eprintln!("ELF audit error: {:?}", err),
+                Err(err) => {
+                    eprintln!("ELF audit error: {:?}", err);
+                    std::process::exit(1);
+                }
             }
         }
     }

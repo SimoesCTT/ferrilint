@@ -1,3 +1,16 @@
+<p align="center"><img src="assets/banner.svg" alt="ferrilint — RPM and ELF security auditing in Rust" width="100%"></p>
+
+<p align="center">
+  <a href="https://github.com/SimoesCTT/ferrilint/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/SimoesCTT/ferrilint/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Pure Rust" src="https://img.shields.io/badge/Rust-pure-dea584">
+  <img alt="Zero FFI" src="https://img.shields.io/badge/FFI-zero-brightgreen">
+  <img alt="SARIF" src="https://img.shields.io/badge/reporting-JSON%20%2B%20SARIF-blue">
+</p>
+
+> **Audit RPM spec files and ELF hardening without linking C libraries.**
+> ferrilint parses specs, expands macros, walks CPIO archives, and checks
+> PIE, RELRO, NX, executable-stack, RPATH, and RUNPATH properties in parallel.
+
 # ferrilint
 
 `ferrilint` is a native RPM linter, spec auditor, CPIO walker, and ELF
@@ -10,8 +23,8 @@ CI pipelines.
 - **Parallel inspection:** Rayon-based scanning of multiple targets.
 - **Spec auditing (`lint-spec`):** checks RPM spec files for hardened-build
   macros and related build practices.
-- **Package inspection (`lint`):** inspects `.spec`, source RPM, and binary
-  RPM targets.
+- **Package targets (`lint`):** scans `.spec` files and RPM package paths in
+  parallel; deeper RPM header/payload parsing is on the roadmap below.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
   for PIE, RELRO, NX, RPATH, and RUNPATH properties.
 - **Reporting:** JSON and SARIF 2.1.0 export for CI and security dashboards.
@@ -87,6 +100,26 @@ severity = "warning"
 forbid_rpath = true
 forbidden_runpath_prefixes = ["/usr/local/lib", "/opt"]
 ```
+
+## Project status and roadmap
+
+ferrilint is an actively developed 0.1.x tool. The spec, macro, CPIO, and ELF
+auditing paths are usable today, and CI now verifies a fresh-clone build,
+tests, and CLI smoke checks. Current limitations are stated plainly:
+
+- RPM payload extraction currently recognizes uncompressed CPIO payloads;
+  full RPM header parsing and compressed-payload decompression are next.
+- Spec auditing currently concentrates on hardened-build macros; broader
+  packaging rules are planned.
+- Findings return a non-zero exit status, making the tool suitable for CI
+  gates, but rule coverage is still growing.
+
+## More from SimoesCTT
+
+- **[UniC](https://github.com/SimoesCTT/UniC)** — a pure-Rust, std-only
+  compiler with seven whole-language back ends.
+- **[ferrifirm](https://github.com/SimoesCTT/ferrifirm)** — experimental
+  bare-metal x86-64 firmware in Rust.
 
 ## Licence
 

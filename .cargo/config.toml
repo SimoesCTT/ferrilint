@@ -1,5 +1,4 @@
-[source.crates-io]
-replace-with = "vendored-sources"
-
-[source.vendored-sources]
-directory = "vendor"
+# Normal development builds use crates.io.
+# Offline RPM builds generate a vendored-source configuration during %prep;
+# see ferrilint.spec. Do not point every fresh clone at a committed vendor/
+# tree: an incomplete vendor tree makes the repository fail before compiling.

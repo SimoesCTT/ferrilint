@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="ferrilint RPM and ELF security auditor">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#160b05"/><stop offset=".55" stop-color="#7c2d12"/><stop offset="1" stop-color="#111827"/></linearGradient></defs>
+  <rect width="1280" height="640" fill="url(#g)"/>
+  <circle cx="1090" cy="110" r="205" fill="#fb923c" opacity=".20"/><circle cx="130" cy="560" r="235" fill="#facc15" opacity=".10"/>
+  <text x="90" y="205" font-family="Arial, sans-serif" font-size="104" font-weight="800" fill="#ffffff">ferrilint</text>
+  <text x="95" y="285" font-family="Arial, sans-serif" font-size="42" font-weight="600" fill="#ffedd5">RPM and ELF security auditing in Rust</text>
+  <text x="95" y="355" font-family="Arial, sans-serif" font-size="30" fill="#fed7aa">Spec files · CPIO · PIE · RELRO · NX · RPATH</text>
+  <text x="95" y="455" font-family="Arial, sans-serif" font-size="28" fill="#ffffff">Pure Rust parsers · zero FFI · Rayon parallelism</text>
+  <text x="95" y="505" font-family="Arial, sans-serif" font-size="24" fill="#fde68a">JSON and SARIF reporting for CI</text>
+</svg>

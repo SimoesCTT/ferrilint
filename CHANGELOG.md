@@ -1,0 +1,21 @@
+# Changelog
+
+## Unreleased
+
+- Relicensed from MIT to the FerriLint Source-Available Licence 1.0,
+  prohibiting Linux-distribution packaging or redistribution without prior
+  written permission. Earlier MIT-licensed copies retain their MIT rights.
+- Added `LICENSING.md` explaining the Fedora/Copr dispute behind the change.
+- Fixed fresh-clone builds by no longer forcing Cargo to use an incomplete
+  committed vendor tree; offline RPM builds now generate vendored-source
+  configuration during `%prep`.
+- Added GitHub Actions CI, project banner, contribution guide, and issue
+  templates.
+- Findings and audit errors now return non-zero exit codes for CI use.
+- README now states current RPM-parsing limitations and roadmap plainly.
+
+## 0.1.0
+
+- Initial pure-Rust RPM spec auditor, macro expander, CPIO walker, ELF
+  hardening auditor, TOML policy engine, Rayon parallelism, and JSON/SARIF
+  reporting.

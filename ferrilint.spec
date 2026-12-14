@@ -3,7 +3,7 @@ Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Lightning-fast native RPM linter and inspection suite in pure Rust
 
-License:        MIT
+License:        LicenseRef-FerriLint-Source-Available-1.0
 URL:            https://github.com/SimoesCTT/ferrilint
 Source0:        %{name}-%{version}-vendor.tar.xz
 
@@ -30,7 +30,8 @@ install -Dm 0644 ferrilint.toml %{buildroot}%{_sysconfdir}/ferrilint.toml
 %files
 %{_bindir}/ferrilint
 %config(noreplace) %{_sysconfdir}/ferrilint.toml
-%doc README.md
+%license LICENSE
+%doc README.md LICENSING.md
 
 %changelog
 * Fri Nov 20 2026 Americo Simoes <simoes@samaramas.com> - 0.1.0-1

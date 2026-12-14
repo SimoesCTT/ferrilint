@@ -1,82 +1,102 @@
-
-
-```markdown
 # ferrilint
 
-`ferrilint` is a lightning-fast native RPM linter, spec auditor, CPIO walker, and ELF security audit suite written in 100% pure Rust with zero FFI and Rayon parallel concurrency. Designed for Fedora packagers and modern CI pipelines, it enforces strict security policies and build best practices.
-
----
+`ferrilint` is a native RPM linter, spec auditor, CPIO walker, and ELF
+security audit suite written in pure Rust with zero FFI and Rayon parallel
+concurrency. It is intended for individual packagers, security reviewers, and
+CI pipelines.
 
 ## Features
 
-- **Blazing Fast Concurrency:** Built with Rayon for parallel multi-target inspection.
-- **Spec Auditing (`lint-spec`):** Validates RPM spec files for missing standard build macros, hardened flags, and best practices.
-- **Package Inspection (`lint`):** Deeply inspects built SRPM and binary RPM packages for integrity and structure.
-- **ELF Security Policy (`policy`):** Audits compiled binaries and shared libraries against strict hardening policies (RELRO, PIE, Stack Canaries, etc.).
-- **Standards-Compliant Reporting:** Native support for SARIF 2.1.0 and JSON export for seamless integration with security dashboards and CI/CD tools.
-
----
+- **Parallel inspection:** Rayon-based scanning of multiple targets.
+- **Spec auditing (`lint-spec`):** checks RPM spec files for hardened-build
+  macros and related build practices.
+- **Package inspection (`lint`):** inspects `.spec`, source RPM, and binary
+  RPM targets.
+- **ELF security policy (`policy`):** audits binaries and shared libraries
+  for PIE, RELRO, NX, RPATH, and RUNPATH properties.
+- **Reporting:** JSON and SARIF 2.1.0 export for CI and security dashboards.
 
 ## Installation
 
-### Fedora (via Copr)
-You can install the official stable release directly from the Copr repository:
+FerriLint is not distributed through Linux distributions. Build it from
+source:
 
 ```bash
-sudo dnf copr enable simoesctt/ferrilint
-sudo dnf install ferrilint
-
+git clone https://github.com/SimoesCTT/ferrilint.git
+cd ferrilint
+cargo build --release
 ```
 
----
+The resulting binary is `target/release/ferrilint`.
 
-## Usage & CLI Subcommands
+## Usage
 
-### 1. Audit an RPM Spec File
-
-Inspect local spec files for build macros and security compliance:
+Audit an RPM spec file:
 
 ```bash
 ferrilint lint-spec ferrilint.spec
-
 ```
 
-### 2. Inspect SRPM or Binary RPM Packages
-
-Verify package integrity and contents:
+Inspect a spec file, RPM package, or directory:
 
 ```bash
-ferrilint lint ~/rpmbuild/RPMS/x86_64/ferrilint-0.1.0-1.fc45.x86_64.rpm
-
+ferrilint lint path/to/package-or-directory
 ```
 
-### 3. Run ELF Security Policy Audits
-
-Audit system binaries or custom builds against a TOML security policy profile:
+Run an ELF security policy audit:
 
 ```bash
 ferrilint policy /usr/bin/ls --config ferrilint.toml
-
 ```
 
----
+Expand RPM macros in a spec file:
 
-## Configuration (`ferrilint.toml`)
+```bash
+ferrilint spec ferrilint.spec
+```
 
-Define custom security rules and profiles using standard TOML configuration:
+Walk a CPIO archive:
+
+```bash
+ferrilint cpio archive.cpio
+```
+
+Audit one ELF binary:
+
+```bash
+ferrilint elf /usr/bin/ls
+```
+
+## Configuration
+
+`ferrilint.toml` defines the ELF hardening and path policies:
 
 ```toml
-[profile.fedora-strict-security]
-require_full_relro = true
+[policy]
+name = "fedora-strict-security"
+version = "1.0"
+
+[rules.elf_hardening]
+severity = "error"
 require_pie = true
-require_stack_protector = true
+require_full_relro = true
+require_nx = true
 
+[rules.path_policies]
+severity = "warning"
+forbid_rpath = true
+forbidden_runpath_prefixes = ["/usr/local/lib", "/opt"]
+```
 
+## Licence
 
----
+FerriLint is **source-available**, not open source. It is distributed under
+the FerriLint Source-Available Licence 1.0 in `LICENSE`.
 
-## License
+Individuals may use, modify, and redistribute FerriLint, including building
+and running it on Linux. Linux distributions may not package, bundle, or
+redistribute FerriLint or derivative works without the copyright holder's
+prior written permission. This includes Fedora and Copr.
 
-Distributed under the MIT License. See `LICENSE` for more information.
-
-
+See [`LICENSING.md`](LICENSING.md) for the reason for this restriction and
+its scope, including the treatment of earlier MIT-licensed copies.

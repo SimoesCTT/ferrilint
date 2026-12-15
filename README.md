@@ -23,8 +23,14 @@ CI pipelines.
 - **Parallel inspection:** Rayon-based scanning of multiple targets.
 - **Spec auditing (`lint-spec`):** checks RPM spec files for hardened-build
   macros and related build practices.
-- **Package targets (`lint`):** scans `.spec` files and RPM package paths in
-  parallel; deeper RPM header/payload parsing is on the roadmap below.
+- **Package targets (`lint`):** scans `.spec` files and RPM packages in
+  parallel; RPM targets get a real lead + signature/main header parse
+  (NEVRA, payload compressor) and malformed packages fail the lint.
+- **RPM headers (`rpm`):** bounds-checked parsing of the RPM lead,
+  signature header, and main header, with payload offset and
+  compression detection (gzip/bzip2/xz/lzma/zstd/lz4/uncompressed cpio).
+  Signatures are counted, not verified, and compressed payloads are
+  not decompressed yet.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
   for PIE, RELRO, NX, RPATH, and RUNPATH properties.
 - **Reporting:** JSON and SARIF 2.1.0 export for CI and security dashboards.
@@ -68,6 +74,12 @@ Expand RPM macros in a spec file:
 ferrilint spec ferrilint.spec
 ```
 
+Parse an RPM package header:
+
+```bash
+ferrilint rpm package.rpm
+```
+
 Walk a CPIO archive:
 
 ```bash
@@ -107,8 +119,9 @@ ferrilint is an actively developed 0.1.x tool. The spec, macro, CPIO, and ELF
 auditing paths are usable today, and CI now verifies a fresh-clone build,
 tests, and CLI smoke checks. Current limitations are stated plainly:
 
-- RPM payload extraction currently recognizes uncompressed CPIO payloads;
-  full RPM header parsing and compressed-payload decompression are next.
+- RPM headers are parsed for real, but payload extraction still only
+  walks uncompressed CPIO payloads; compressed-payload decompression
+  (xz/zstd/gzip) and signature verification are next.
 - Spec auditing currently concentrates on hardened-build macros; broader
   packaging rules are planned.
 - Findings return a non-zero exit status, making the tool suitable for CI

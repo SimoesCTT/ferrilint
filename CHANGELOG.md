@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Real RPM header parsing (`src/rpm.rs`, `ferrilint rpm`): bounds-checked
+  lead, signature-header, and main-header parsing with NEVRA, payload
+  offset, and payload-compression detection. `lint` now fails malformed
+  `.rpm` targets instead of claiming unverified "integrity", and
+  `policy` walks the payload at its true offset. Signatures are counted,
+  not verified; compressed-payload decompression is still to come.
+
 - Relicensed from MIT to the FerriLint Source-Available Licence 1.0,
   prohibiting Linux-distribution packaging or redistribution without prior
   written permission. Earlier MIT-licensed copies retain their MIT rights.

@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use ferrilint::{audit_spec, CpioReader, MacroContext};
+use ferrilint::{audit_spec, parse_rpm, CpioReader, MacroContext, PayloadCompression};
 use ferrilint::rules::{PolicyConfig, TargetBinary, audit_binaries_parallel, export_sarif};
 use rayon::prelude::*;
 use std::fs;
@@ -52,6 +52,11 @@ enum Commands {
         #[arg(help = "Path to CPIO archive")]
         path: PathBuf,
     },
+    /// Parse an RPM package header (lead, signature and main headers; payload not decompressed)
+    Rpm {
+        #[arg(help = "Path to RPM package")]
+        path: PathBuf,
+    },
     /// Audit ELF binary security properties (PIE, RELRO, NX, RPATH/RUNPATH)
     Elf {
         #[arg(help = "Path to ELF binary")]
@@ -61,21 +66,29 @@ enum Commands {
 
 fn extract_elfs_from_bytes(source_path: &str, data: &[u8], targets: &mut Vec<TargetBinary>) {
     if source_path.ends_with(".rpm") {
-        for i in 0..data.len().saturating_sub(6) {
-            if &data[i..i+6] == b"070701" || &data[i..i+6] == b"070702" {
-                let reader = CpioReader::new(&data[i..]);
-                for entry in reader {
-                    if let Ok(e) = entry {
-                        if let Ok(audit) = ferrilint::audit_elf(&e.data) {
-                            targets.push(TargetBinary {
-                                path: format!("{}!{}", source_path, e.path),
-                                audit,
-                            });
+        match parse_rpm(data) {
+            Ok(pkg) => {
+                if pkg.payload_compression == PayloadCompression::UncompressedCpio {
+                    let reader = CpioReader::new(&data[pkg.payload_offset..]);
+                    for entry in reader {
+                        if let Ok(e) = entry {
+                            if let Ok(audit) = ferrilint::audit_elf(&e.data) {
+                                targets.push(TargetBinary {
+                                    path: format!("{}!{}", source_path, e.path),
+                                    audit,
+                                });
+                            }
                         }
                     }
+                } else {
+                    eprintln!(
+                        "[ferrilint] {}: payload is {}-compressed; decompression not yet supported, ELF audit skipped",
+                        source_path,
+                        pkg.payload_compression.as_str()
+                    );
                 }
-                break;
             }
+            Err(e) => eprintln!("[ferrilint] {}: not a parseable RPM: {}", source_path, e),
         }
     } else {
         if let Ok(audit) = ferrilint::audit_elf(data) {
@@ -131,7 +144,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     } else if path_str.ends_with(".rpm") || path_str.ends_with(".src.rpm") {
                         match fs::read(target) {
-                            Ok(_data) => (target.clone(), Ok(format!("RPM package integrity verified"))),
+                            Ok(data) => match parse_rpm(&data) {
+                                Ok(pkg) => (target.clone(), Ok(format!(
+                                    "RPM header parsed: {} (payload: {}, {} signature entr{}; signatures not verified)",
+                                    pkg.nevra(),
+                                    pkg.payload_compression.as_str(),
+                                    pkg.signature_entries,
+                                    if pkg.signature_entries == 1 { "y" } else { "ies" }
+                                ))),
+                                Err(e) => (target.clone(), Err(format!("invalid RPM: {}", e))),
+                            },
                             Err(e) => (target.clone(), Err(e.to_string())),
                         }
                     } else {
@@ -250,6 +272,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if had_error {
                 std::process::exit(1);
+            }
+        }
+        Commands::Rpm { path } => {
+            let data = fs::read(&path)?;
+            match parse_rpm(&data) {
+                Ok(pkg) => {
+                    println!("RPM Package {:?}", path);
+                    println!("  NEVRA:              {}", pkg.nevra());
+                    println!("  Source package:     {}", pkg.is_source);
+                    println!("  License:            {:?}", pkg.license);
+                    println!("  Summary:            {:?}", pkg.summary);
+                    println!("  Build host:         {:?}", pkg.build_host);
+                    println!("  Source RPM:         {:?}", pkg.source_rpm);
+                    println!("  Payload format:     {:?}", pkg.payload_format);
+                    println!("  Payload compressor: {:?} (detected: {})", pkg.payload_compressor, pkg.payload_compression.as_str());
+                    println!("  Payload offset:     {} ({} payload bytes)", pkg.payload_offset, data.len() - pkg.payload_offset);
+                    println!("  Signature entries:  {} (counted, not verified)", pkg.signature_entries);
+                }
+                Err(err) => {
+                    eprintln!("RPM parse error: {}", err);
+                    std::process::exit(1);
+                }
             }
         }
         Commands::Elf { path } => {

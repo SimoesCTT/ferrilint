@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- SARIF results now carry stable per-check rule IDs
+  (`ferrilint.elf.missing-pie`, `ferrilint.elf.inadequate-relro`,
+  `ferrilint.elf.missing-nx`, `ferrilint.path.deprecated-rpath`,
+  `ferrilint.path.forbidden-runpath`), declared in `driver.rules` with
+  `ruleIndex`, plus `partialFingerprints` (`ferrilint/v1`) derived from the
+  rule ID, normalised artifact path, and stable finding detail. Added
+  baseline files: `policy --write-baseline baseline.json` records current
+  findings (sorted, deduplicated, versioned JSON) and exits 0;
+  `policy --baseline baseline.json` suppresses known findings so reports
+  and the exit code reflect new findings only.
+
 - Real RPM header parsing (`src/rpm.rs`, `ferrilint rpm`): bounds-checked
   lead, signature-header, and main-header parsing with NEVRA, payload
   offset, and payload-compression detection. `lint` now fails malformed

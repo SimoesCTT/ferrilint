@@ -34,6 +34,14 @@ CI pipelines.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
   for PIE, RELRO, NX, RPATH, and RUNPATH properties.
 - **Reporting:** JSON and SARIF 2.1.0 export for CI and security dashboards.
+  Each check has a stable rule ID (e.g. `ferrilint.elf.missing-pie`, declared
+  in the SARIF `driver.rules` catalogue), and every SARIF result carries a
+  `partialFingerprints` entry (`ferrilint/v1`) derived from the rule ID,
+  artifact path, and stable finding detail — so code-scanning dashboards can
+  track the same finding across runs.
+- **Baselines:** record known findings once with `--write-baseline`, then
+  gate CI on new findings only with `--baseline`. The baseline is a sorted,
+  deduplicated, versioned JSON file meant to be committed and reviewed.
 
 ## Installation
 
@@ -67,6 +75,23 @@ Run an ELF security policy audit:
 ```bash
 ferrilint policy /usr/bin/ls --config ferrilint.toml
 ```
+
+Export SARIF for a code-scanning dashboard, and adopt ferrilint on an
+existing tree without fixing every known finding first:
+
+```bash
+# Record today's findings as the known set (exits 0), commit the file.
+ferrilint policy ./build --config ferrilint.toml --write-baseline baseline.json
+
+# Later runs report and fail on new findings only; SARIF contains just those.
+ferrilint policy ./build --config ferrilint.toml --baseline baseline.json --sarif ferrilint.sarif
+```
+
+Scan with a relative path (as above) so artifact paths — and therefore
+fingerprints and baselines — are identical on every machine. A finding's
+fingerprint ignores severity and message wording, so re-grading a policy
+does not resurrect baselined findings; a changed RELRO status or RUNPATH
+value is a new finding. Re-run `--write-baseline` to refresh the known set.
 
 Expand RPM macros in a spec file:
 

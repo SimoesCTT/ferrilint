@@ -1,6 +1,8 @@
 use clap::{Parser, Subcommand};
 use ferrilint::{audit_spec, parse_rpm, CpioReader, MacroContext, PayloadCompression};
-use ferrilint::rules::{PolicyConfig, TargetBinary, audit_binaries_parallel, export_sarif};
+use ferrilint::rules::{
+    audit_binaries_parallel, export_sarif, Baseline, PolicyConfig, TargetBinary,
+};
 use rayon::prelude::*;
 use std::fs;
 use std::path::PathBuf;
@@ -36,6 +38,10 @@ enum Commands {
         json: Option<PathBuf>,
         #[arg(long, help = "Export audit results as SARIF report to specified path")]
         sarif: Option<PathBuf>,
+        #[arg(long, help = "Suppress findings recorded in this baseline JSON file; only new findings are reported and fail the run")]
+        baseline: Option<PathBuf>,
+        #[arg(long, help = "Record current findings as a baseline JSON file and exit 0 (refreshes the file if combined with --baseline)")]
+        write_baseline: Option<PathBuf>,
     },
     /// Expand RPM macros in a spec file
     Spec {
@@ -177,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
-        Commands::Policy { path, config, json, sarif } => {
+        Commands::Policy { path, config, json, sarif, baseline, write_baseline } => {
             let policy = PolicyConfig::load_from_file(&config)?;
             println!("[ferrilint] Loaded policy: {} (v{}) from {:?}", policy.policy.name, policy.policy.version, config);
 
@@ -205,7 +211,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(2);
             }
             println!("[INFO] Auditing {} extracted binary/ELF target(s) against policy...", targets.len());
-            let violations = audit_binaries_parallel(&targets, &policy);
+            let all_violations = audit_binaries_parallel(&targets, &policy);
+
+            // Recording a baseline captures every current finding and does
+            // not fail the run: these findings are becoming the known set.
+            if let Some(baseline_path) = &write_baseline {
+                let recorded = Baseline::from_violations(&all_violations);
+                recorded.save_to_file(baseline_path)?;
+                println!(
+                    "[INFO] Wrote baseline with {} known finding(s) to {:?}",
+                    recorded.entries.len(),
+                    baseline_path
+                );
+            }
+
+            // A baseline suppresses known findings; JSON/SARIF exports and
+            // the exit code then reflect only new findings.
+            let (violations, suppressed) = match &baseline {
+                Some(baseline_path) if write_baseline.is_none() => {
+                    let known = Baseline::load_from_file(baseline_path)?;
+                    let (remaining, suppressed) = known.apply(&all_violations);
+                    println!(
+                        "[INFO] Baseline {:?} suppressed {} known violation(s)",
+                        baseline_path, suppressed
+                    );
+                    (remaining, suppressed)
+                }
+                _ => (all_violations, 0),
+            };
 
             // Export JSON if requested
             if let Some(json_path) = json {
@@ -226,12 +259,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("\n[FAIL] {}", bin_path);
                 for v in viols {
                     total_violations += 1;
-                    println!("  [{}] {}: {}", v.severity.to_uppercase(), v.rule_name, v.message);
+                    println!("  [{}] {}: {}", v.severity.to_uppercase(), v.rule_id, v.message);
                 }
             }
 
-            println!("\n[SUMMARY] Policy audit completed. Found {} violation(s) across {} failing binary(s).", total_violations, violations.len());
-            if total_violations > 0 {
+            if suppressed > 0 {
+                println!("\n[SUMMARY] Policy audit completed. Found {} new violation(s) across {} failing binary(s); {} known violation(s) suppressed by baseline.", total_violations, violations.len(), suppressed);
+            } else {
+                println!("\n[SUMMARY] Policy audit completed. Found {} violation(s) across {} failing binary(s).", total_violations, violations.len());
+            }
+            if total_violations > 0 && write_baseline.is_none() {
                 std::process::exit(1);
             }
         }

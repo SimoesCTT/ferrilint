@@ -1,5 +1,6 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -38,11 +39,67 @@ pub struct PathPoliciesRule {
     pub forbidden_runpath_prefixes: Vec<String>,
 }
 
+/// Metadata for one stable rule. `id` is the public, stable identifier used
+/// as the SARIF `ruleId` and in baseline files; it must never be reused for
+/// a different check, so existing findings keep their identity across
+/// ferrilint releases even if message wording changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub short_description: &'static str,
+}
+
+pub const RULE_MISSING_PIE: &str = "ferrilint.elf.missing-pie";
+pub const RULE_INADEQUATE_RELRO: &str = "ferrilint.elf.inadequate-relro";
+pub const RULE_MISSING_NX: &str = "ferrilint.elf.missing-nx";
+pub const RULE_DEPRECATED_RPATH: &str = "ferrilint.path.deprecated-rpath";
+pub const RULE_FORBIDDEN_RUNPATH: &str = "ferrilint.path.forbidden-runpath";
+
+/// Every rule ferrilint can currently emit, in SARIF `driver.rules` order.
+pub const RULES: &[RuleInfo] = &[
+    RuleInfo {
+        id: RULE_MISSING_PIE,
+        name: "MissingPie",
+        short_description: "ELF binary is not a position-independent executable (PIE)",
+    },
+    RuleInfo {
+        id: RULE_INADEQUATE_RELRO,
+        name: "InadequateRelro",
+        short_description: "ELF binary does not have full RELRO",
+    },
+    RuleInfo {
+        id: RULE_MISSING_NX,
+        name: "MissingNx",
+        short_description: "ELF binary lacks a non-executable stack (NX)",
+    },
+    RuleInfo {
+        id: RULE_DEPRECATED_RPATH,
+        name: "DeprecatedRpath",
+        short_description: "ELF binary contains a deprecated DT_RPATH entry",
+    },
+    RuleInfo {
+        id: RULE_FORBIDDEN_RUNPATH,
+        name: "ForbiddenRunpath",
+        short_description: "ELF binary RUNPATH starts with a forbidden prefix",
+    },
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditViolation {
+    /// Coarse policy section that produced the finding (e.g. `elf_hardening`).
     pub rule_name: &'static str,
+    /// Stable per-check identifier; see [`RULES`]. Used as SARIF `ruleId`.
+    #[serde(default)]
+    pub rule_id: &'static str,
     pub severity: String,
     pub message: String,
+    /// Stable, machine-readable detail that distinguishes findings of the
+    /// same rule on the same artifact (e.g. the RELRO status or the RUNPATH
+    /// value). Part of the fingerprint; unlike `message`, its format is
+    /// kept stable so baselines survive message rewording.
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone)]
@@ -67,22 +124,28 @@ pub fn evaluate_elf_audit(config: &PolicyConfig, target: &TargetBinary) -> Vec<A
         if hardening.require_pie && !audit.is_pie {
             violations.push(AuditViolation {
                 rule_name: "elf_hardening",
+                rule_id: RULE_MISSING_PIE,
                 severity: hardening.severity.clone(),
                 message: "Missing PIE (Position Independent Executable)".to_string(),
+                detail: String::new(),
             });
         }
         if hardening.require_full_relro && audit.relro != RelroStatus::Full {
             violations.push(AuditViolation {
                 rule_name: "elf_hardening",
+                rule_id: RULE_INADEQUATE_RELRO,
                 severity: hardening.severity.clone(),
                 message: format!("Inadequate RELRO status: {:?} (Full RELRO required)", audit.relro),
+                detail: format!("{:?}", audit.relro),
             });
         }
         if hardening.require_nx && !audit.has_nx {
             violations.push(AuditViolation {
                 rule_name: "elf_hardening",
+                rule_id: RULE_MISSING_NX,
                 severity: hardening.severity.clone(),
                 message: "Missing NX (Non-executable stack) protection".to_string(),
+                detail: String::new(),
             });
         }
     }
@@ -91,8 +154,10 @@ pub fn evaluate_elf_audit(config: &PolicyConfig, target: &TargetBinary) -> Vec<A
         if paths.forbid_rpath && audit.has_rpath {
             violations.push(AuditViolation {
                 rule_name: "path_policies",
+                rule_id: RULE_DEPRECATED_RPATH,
                 severity: paths.severity.clone(),
                 message: "Contains deprecated DT_RPATH entry".to_string(),
+                detail: String::new(),
             });
         }
         if let Some(ref runpath) = audit.runpath {
@@ -100,8 +165,10 @@ pub fn evaluate_elf_audit(config: &PolicyConfig, target: &TargetBinary) -> Vec<A
                 if runpath.starts_with(forbidden) {
                     violations.push(AuditViolation {
                         rule_name: "path_policies",
+                        rule_id: RULE_FORBIDDEN_RUNPATH,
                         severity: paths.severity.clone(),
                         message: format!("Forbidden RUNPATH prefix detected: '{}'", runpath),
+                        detail: runpath.clone(),
                     });
                 }
             }
@@ -122,7 +189,228 @@ pub fn audit_binaries_parallel(
         .collect()
 }
 
+/// Normalise an artifact path for SARIF URIs and fingerprinting: forward
+/// slashes and no leading `./`, so the same relative target scanned from a
+/// checkout root keeps one identity. Absolute paths are left as given, so
+/// scan with a relative path for a baseline that travels between machines.
+pub fn normalize_artifact_uri(path: &str) -> String {
+    let mut uri = path.replace('\\', "/");
+    while let Some(rest) = uri.strip_prefix("./") {
+        uri = rest.to_string();
+    }
+    uri
+}
+
+fn fnv1a_64(fields: &[&str], mut hash: u64) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    for field in fields {
+        // Length-prefix each field so field boundaries cannot be spoofed
+        // by shifting bytes between adjacent fields.
+        for byte in (field.len() as u64).to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        for byte in field.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
+}
+
+/// Stable identity of one finding: a 128-bit (two FNV-1a-64 passes with
+/// different offset bases) hex fingerprint over the stable rule ID, the
+/// normalised artifact URI, and the violation's stable `detail`.
+///
+/// Severity and message wording are deliberately excluded, so re-grading a
+/// policy or rewording a message does not resurrect a baselined finding,
+/// while a changed RELRO status or RUNPATH value does. This is an identity
+/// hash for deduplication/baselining, not a cryptographic hash.
+pub fn violation_fingerprint(artifact: &str, violation: &AuditViolation) -> String {
+    let uri = normalize_artifact_uri(artifact);
+    let fields: [&str; 4] = [
+        "ferrilint-fingerprint-v1",
+        violation.rule_id,
+        &uri,
+        &violation.detail,
+    ];
+    let hi = fnv1a_64(&fields, 0xcbf2_9ce4_8422_2325);
+    let lo = fnv1a_64(&fields, 0x8422_2325_cbf2_9ce4);
+    format!("{hi:016x}{lo:016x}")
+}
+
+/// One known finding recorded in a baseline file. `fingerprint` is the
+/// matching key; the other fields are for human review in version control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineEntry {
+    pub fingerprint: String,
+    #[serde(rename = "ruleId")]
+    pub rule_id: String,
+    pub artifact: String,
+    pub message: String,
+}
+
+/// A versioned set of known findings. Commit it next to the policy file:
+/// `ferrilint policy <path> --write-baseline baseline.json` records the
+/// current findings, and later runs with `--baseline baseline.json` report
+/// (and fail on) only findings that are not in the baseline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    pub version: u32,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub entries: Vec<BaselineEntry>,
+}
+
+impl Baseline {
+    pub const VERSION: u32 = 1;
+
+    /// Build a baseline from current findings. Entries are deduplicated by
+    /// fingerprint and sorted by fingerprint, so regenerating an unchanged
+    /// baseline produces a byte-identical file (no diff churn in git).
+    pub fn from_violations(violations: &[(String, Vec<AuditViolation>)]) -> Self {
+        let mut by_fingerprint: BTreeMap<String, BaselineEntry> = BTreeMap::new();
+        for (path, viols) in violations {
+            for v in viols {
+                let fingerprint = violation_fingerprint(path, v);
+                by_fingerprint
+                    .entry(fingerprint.clone())
+                    .or_insert_with(|| BaselineEntry {
+                        fingerprint,
+                        rule_id: v.rule_id.to_string(),
+                        artifact: normalize_artifact_uri(path),
+                        message: v.message.clone(),
+                    });
+            }
+        }
+        Baseline {
+            version: Self::VERSION,
+            tool: "ferrilint".to_string(),
+            entries: by_fingerprint.into_values().collect(),
+        }
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let baseline: Baseline = serde_json::from_str(text)?;
+        if baseline.version != Self::VERSION {
+            return Err(format!(
+                "unsupported baseline version {} (this ferrilint reads version {})",
+                baseline.version,
+                Self::VERSION
+            )
+            .into());
+        }
+        if baseline.entries.iter().any(|e| e.fingerprint.is_empty()) {
+            return Err("baseline entry with empty fingerprint".into());
+        }
+        Ok(baseline)
+    }
+
+    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
+        let contents = fs::read_to_string(path)?;
+        Self::from_json(&contents)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), Box<dyn std::error::Error>> {
+        fs::write(path, self.to_json())?;
+        Ok(())
+    }
+
+    pub fn contains(&self, artifact: &str, violation: &AuditViolation) -> bool {
+        let fingerprint = violation_fingerprint(artifact, violation);
+        self.entries.iter().any(|e| e.fingerprint == fingerprint)
+    }
+
+    /// Remove baselined findings. Returns the remaining (new) findings,
+    /// with artifacts left with no findings dropped, and the number of
+    /// findings suppressed.
+    pub fn apply(
+        &self,
+        violations: &[(String, Vec<AuditViolation>)],
+    ) -> (Vec<(String, Vec<AuditViolation>)>, usize) {
+        let known: BTreeSet<&str> = self
+            .entries
+            .iter()
+            .map(|e| e.fingerprint.as_str())
+            .collect();
+        let mut suppressed = 0usize;
+        let mut remaining = Vec::new();
+        for (path, viols) in violations {
+            let kept: Vec<AuditViolation> = viols
+                .iter()
+                .filter(|v| {
+                    let known_finding = known.contains(violation_fingerprint(path, v).as_str());
+                    if known_finding {
+                        suppressed += 1;
+                    }
+                    !known_finding
+                })
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                remaining.push((path.clone(), kept));
+            }
+        }
+        (remaining, suppressed)
+    }
+}
+
 pub fn export_sarif(violations: &[(String, Vec<AuditViolation>)]) -> String {
+    let rules: Vec<serde_json::Value> = RULES
+        .iter()
+        .map(|rule| {
+            serde_json::json!({
+                "id": rule.id,
+                "name": rule.name,
+                "shortDescription": { "text": rule.short_description },
+                "fullDescription": { "text": rule.short_description }
+            })
+        })
+        .collect();
+
+    let results: Vec<serde_json::Value> = violations
+        .iter()
+        .flat_map(|(path, viols)| {
+            viols.iter().map(move |v| {
+                let mut result = serde_json::json!({
+                    "ruleId": v.rule_id,
+                    "level": match v.severity.as_str() {
+                        "error" => "error",
+                        "note" => "note",
+                        "none" => "none",
+                        _ => "warning",
+                    },
+                    "message": {
+                        "text": v.message
+                    },
+                    "partialFingerprints": {
+                        "ferrilint/v1": violation_fingerprint(path, v)
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uri": normalize_artifact_uri(path)
+                                }
+                            }
+                        }
+                    ]
+                });
+                if let Some(index) = RULES.iter().position(|rule| rule.id == v.rule_id) {
+                    result["ruleIndex"] = serde_json::json!(index);
+                }
+                result
+            })
+        })
+        .collect();
+
     let sarif_obj = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
         "version": "2.1.0",
@@ -131,33 +419,202 @@ pub fn export_sarif(violations: &[(String, Vec<AuditViolation>)]) -> String {
                 "tool": {
                     "driver": {
                         "name": "ferrilint",
-                        "version": "0.1.0",
-                        "informationUri": "https://github.com/SimoesCTT/ferrilint"
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "informationUri": "https://github.com/SimoesCTT/ferrilint",
+                        "rules": rules
                     }
                 },
-                "results": violations.iter().flat_map(|(path, viols)| {
-                    viols.iter().map(move |v| {
-                        serde_json::json!({
-                            "ruleId": v.rule_name,
-                            "level": if v.severity == "error" { "error" } else { "warning" },
-                            "message": {
-                                "text": v.message
-                            },
-                            "locations": [
-                                {
-                                    "physicalLocation": {
-                                        "artifactLocation": {
-                                            "uri": path
-                                        }
-                                    }
-                                }
-                            ]
-                        })
-                    })
-                }).collect::<Vec<_>>()
+                "results": results
             }
         ]
     });
 
     serde_json::to_string_pretty(&sarif_obj).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn violation(rule_id: &'static str, detail: &str) -> AuditViolation {
+        AuditViolation {
+            rule_name: "elf_hardening",
+            rule_id,
+            severity: "error".to_string(),
+            message: "some message".to_string(),
+            detail: detail.to_string(),
+        }
+    }
+
+    fn sample() -> Vec<(String, Vec<AuditViolation>)> {
+        vec![
+            (
+                "bin/app".to_string(),
+                vec![
+                    violation(RULE_MISSING_PIE, ""),
+                    violation(RULE_INADEQUATE_RELRO, "Partial"),
+                ],
+            ),
+            (
+                "lib/libx.so".to_string(),
+                vec![violation(RULE_FORBIDDEN_RUNPATH, "/opt/lib")],
+            ),
+        ]
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_normalises_paths() {
+        let v = violation(RULE_MISSING_PIE, "");
+        let fp = violation_fingerprint("bin/app", &v);
+        assert_eq!(fp.len(), 32);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(fp, violation_fingerprint("./bin/app", &v));
+        assert_eq!(fp, violation_fingerprint("bin\\app", &v));
+        // Severity and message wording are not part of the identity.
+        let mut regraded = v.clone();
+        regraded.severity = "warning".to_string();
+        regraded.message = "reworded".to_string();
+        assert_eq!(fp, violation_fingerprint("bin/app", &regraded));
+    }
+
+    #[test]
+    fn fingerprint_distinguishes_rule_artifact_and_detail() {
+        let base = violation_fingerprint("bin/app", &violation(RULE_MISSING_PIE, ""));
+        assert_ne!(
+            base,
+            violation_fingerprint("bin/other", &violation(RULE_MISSING_PIE, ""))
+        );
+        assert_ne!(
+            base,
+            violation_fingerprint("bin/app", &violation(RULE_MISSING_NX, ""))
+        );
+        assert_ne!(
+            violation_fingerprint("bin/app", &violation(RULE_INADEQUATE_RELRO, "Partial")),
+            violation_fingerprint("bin/app", &violation(RULE_INADEQUATE_RELRO, "None"))
+        );
+    }
+
+    #[test]
+    fn evaluate_assigns_distinct_stable_rule_ids() {
+        let config: PolicyConfig = toml::from_str(
+            r#"
+            [policy]
+            name = "test"
+            version = "1"
+            [rules.elf_hardening]
+            severity = "error"
+            require_pie = true
+            require_full_relro = true
+            require_nx = true
+            [rules.path_policies]
+            severity = "warning"
+            forbid_rpath = true
+            forbidden_runpath_prefixes = ["/opt"]
+            "#,
+        )
+        .unwrap();
+        let target = TargetBinary {
+            path: "bin/app".to_string(),
+            audit: ElfAudit {
+                is_pie: false,
+                relro: RelroStatus::Partial,
+                stack_executable: true,
+                has_nx: false,
+                has_rpath: true,
+                runpath: Some("/opt/lib".to_string()),
+            },
+        };
+        let ids: Vec<&str> = evaluate_elf_audit(&config, &target)
+            .iter()
+            .map(|v| v.rule_id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                RULE_MISSING_PIE,
+                RULE_INADEQUATE_RELRO,
+                RULE_MISSING_NX,
+                RULE_DEPRECATED_RPATH,
+                RULE_FORBIDDEN_RUNPATH,
+            ]
+        );
+        // Every emitted ID is declared in the SARIF rule catalogue.
+        for id in ids {
+            assert!(RULES.iter().any(|rule| rule.id == id), "undeclared rule {id}");
+        }
+    }
+
+    #[test]
+    fn sarif_has_rule_metadata_and_partial_fingerprints() {
+        let violations = sample();
+        let sarif: serde_json::Value = serde_json::from_str(&export_sarif(&violations)).unwrap();
+        let run = &sarif["runs"][0];
+        let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), RULES.len());
+        let results = run["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for result in results {
+            let rule_id = result["ruleId"].as_str().unwrap();
+            let index = result["ruleIndex"].as_u64().unwrap() as usize;
+            assert_eq!(rules[index]["id"].as_str().unwrap(), rule_id);
+            let fingerprint = result["partialFingerprints"]["ferrilint/v1"]
+                .as_str()
+                .unwrap();
+            assert_eq!(fingerprint.len(), 32);
+        }
+        // The fingerprint in SARIF is the same identity the baseline uses.
+        assert_eq!(
+            results[0]["partialFingerprints"]["ferrilint/v1"].as_str().unwrap(),
+            violation_fingerprint("bin/app", &violations[0].1[0])
+        );
+    }
+
+    #[test]
+    fn baseline_round_trips_and_suppresses_known_findings() {
+        let violations = sample();
+        let baseline = Baseline::from_violations(&violations);
+        assert_eq!(baseline.version, Baseline::VERSION);
+        assert_eq!(baseline.entries.len(), 3);
+        // Sorted by fingerprint for diff-stable regeneration.
+        let mut sorted = baseline.entries.clone();
+        sorted.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+        assert_eq!(baseline.entries, sorted);
+        assert_eq!(
+            Baseline::from_violations(&violations).to_json(),
+            baseline.to_json()
+        );
+
+        let loaded = Baseline::from_json(&baseline.to_json()).unwrap();
+        let (remaining, suppressed) = loaded.apply(&violations);
+        assert!(remaining.is_empty());
+        assert_eq!(suppressed, 3);
+
+        // A new finding on a baselined artifact still surfaces, alone.
+        let mut with_new = violations.clone();
+        with_new[0].1.push(violation(RULE_MISSING_NX, ""));
+        let (remaining, suppressed) = loaded.apply(&with_new);
+        assert_eq!(suppressed, 3);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, "bin/app");
+        assert_eq!(remaining[0].1.len(), 1);
+        assert_eq!(remaining[0].1[0].rule_id, RULE_MISSING_NX);
+    }
+
+    #[test]
+    fn baseline_deduplicates_and_rejects_bad_files() {
+        let mut violations = sample();
+        violations[0].1.push(violation(RULE_MISSING_PIE, ""));
+        assert_eq!(Baseline::from_violations(&violations).entries.len(), 3);
+
+        assert!(Baseline::from_json("not json").is_err());
+        assert!(Baseline::from_json(
+            r#"{"version": 2, "tool": "ferrilint", "entries": []}"#
+        )
+        .is_err());
+        // An empty version-1 baseline suppresses nothing.
+        let empty = Baseline::from_json(r#"{"version": 1, "entries": []}"#).unwrap();
+        let (remaining, suppressed) = empty.apply(&sample());
+        assert_eq!(suppressed, 0);
+        assert_eq!(remaining.len(), 2);
+    }
 }

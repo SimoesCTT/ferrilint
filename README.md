@@ -33,6 +33,14 @@ CI pipelines.
   not decompressed yet.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
   for PIE, RELRO, NX, RPATH, and RUNPATH properties.
+- **Spec-vs-binary comparison (`compare`):** checks a binary RPM against
+  the spec it supposedly came from — a binary name matching neither the
+  spec `Name:` nor any `%package` subpackage (renamed package,
+  `ferrilint.spec-binary.name-mismatch`), and `%changelog` entries that
+  differ from the binary header's changelog (regenerated spec,
+  `ferrilint.spec-binary.changelog-mismatch`). Findings carry the same
+  stable rule IDs, SARIF fingerprints, and baseline support as policy
+  findings.
 - **Reporting:** JSON and SARIF 2.1.0 export for CI and security dashboards.
   Each check has a stable rule ID (e.g. `ferrilint.elf.missing-pie`, declared
   in the SARIF `driver.rules` catalogue), and every SARIF result carries a
@@ -103,6 +111,13 @@ Parse an RPM package header:
 
 ```bash
 ferrilint rpm package.rpm
+```
+
+Compare a spec against a binary RPM (exit 1 on divergence; `--sarif`,
+`--baseline`, and `--write-baseline` work as with `policy`):
+
+```bash
+ferrilint compare widget.spec widget-1.2.3-1.x86_64.rpm
 ```
 
 Walk a CPIO archive:

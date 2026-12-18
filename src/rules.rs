@@ -5,6 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::elf::{ElfAudit, RelroStatus};
+use crate::rpm::RpmPackage;
+use crate::spec::parse_spec_metadata;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PolicyConfig {
@@ -55,6 +57,8 @@ pub const RULE_INADEQUATE_RELRO: &str = "ferrilint.elf.inadequate-relro";
 pub const RULE_MISSING_NX: &str = "ferrilint.elf.missing-nx";
 pub const RULE_DEPRECATED_RPATH: &str = "ferrilint.path.deprecated-rpath";
 pub const RULE_FORBIDDEN_RUNPATH: &str = "ferrilint.path.forbidden-runpath";
+pub const RULE_SPEC_BINARY_NAME_MISMATCH: &str = "ferrilint.spec-binary.name-mismatch";
+pub const RULE_SPEC_BINARY_CHANGELOG_MISMATCH: &str = "ferrilint.spec-binary.changelog-mismatch";
 
 /// Every rule ferrilint can currently emit, in SARIF `driver.rules` order.
 pub const RULES: &[RuleInfo] = &[
@@ -82,6 +86,16 @@ pub const RULES: &[RuleInfo] = &[
         id: RULE_FORBIDDEN_RUNPATH,
         name: "ForbiddenRunpath",
         short_description: "ELF binary RUNPATH starts with a forbidden prefix",
+    },
+    RuleInfo {
+        id: RULE_SPEC_BINARY_NAME_MISMATCH,
+        name: "SpecBinaryNameMismatch",
+        short_description: "Binary RPM name matches neither the spec Name nor any %package subpackage (renamed package?)",
+    },
+    RuleInfo {
+        id: RULE_SPEC_BINARY_CHANGELOG_MISMATCH,
+        name: "SpecBinaryChangelogMismatch",
+        short_description: "Changelog entries differ between the spec %changelog and the binary RPM header (regenerated spec?)",
     },
 ];
 
@@ -187,6 +201,146 @@ pub fn audit_binaries_parallel(
         .map(|t| (t.path.clone(), evaluate_elf_audit(config, t)))
         .filter(|(_, violations)| !violations.is_empty())
         .collect()
+}
+
+/// Normalise one changelog entry for comparison: collapse whitespace,
+/// drop blank lines, and strip `-`/`*` bullet markers, so the same
+/// entry survives the trip from spec text to RPM header tags (which
+/// may or may not keep the bullets) without a false divergence.
+fn normalize_changelog_entry(header: &str, body: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !header.is_empty() {
+        lines.push(header);
+    }
+    for line in body.lines() {
+        let line = line.trim().trim_start_matches(['-', '*']).trim();
+        if !line.is_empty() {
+            lines.push(line.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    lines.join("\n")
+}
+
+fn truncate_for_message(text: &str) -> String {
+    let first_line = text.lines().next().unwrap_or("");
+    if first_line.chars().count() > 100 {
+        format!("{}...", first_line.chars().take(100).collect::<String>())
+    } else {
+        first_line.to_string()
+    }
+}
+
+/// Compare a spec against a binary RPM that supposedly came from it.
+///
+/// Two divergences are reported, each as a normal [`AuditViolation`]
+/// so SARIF export and baselines treat them like any other finding:
+///
+/// - **Renamed package** ([`RULE_SPEC_BINARY_NAME_MISMATCH`]): the
+///   binary's header name is neither the spec `Name:` nor any
+///   `%package` subpackage name the spec declares. Skipped when the
+///   spec name still contains an unexpanded macro.
+/// - **Regenerated spec** ([`RULE_SPEC_BINARY_CHANGELOG_MISMATCH`]):
+///   the normalised `%changelog` entries and the binary's
+///   `CHANGELOGNAME`/`CHANGELOGTEXT` entries differ as a set (entry
+///   order alone is not flagged). Dates are not compared: the spec
+///   carries a local calendar date and the header a Unix timestamp,
+///   so a timezone-shifted rebuild would false-positive. Skipped for
+///   `%autochangelog`, where the spec text is not the source.
+pub fn compare_spec_binary(
+    spec_content: &str,
+    package: &RpmPackage,
+    severity: &str,
+) -> Vec<AuditViolation> {
+    let meta = parse_spec_metadata(spec_content);
+    let mut violations = Vec::new();
+
+    if let Some(spec_name) = &meta.name {
+        if !meta.package_names.iter().any(|name| name == &package.name) {
+            violations.push(AuditViolation {
+                rule_name: "spec_binary",
+                rule_id: RULE_SPEC_BINARY_NAME_MISMATCH,
+                severity: severity.to_string(),
+                message: format!(
+                    "Binary RPM name '{}' matches neither spec Name '{}' nor any %package subpackage ({}); renamed package or wrong spec/binary pair",
+                    package.name,
+                    spec_name,
+                    if meta.package_names.len() > 1 {
+                        meta.package_names.join(", ")
+                    } else {
+                        "none declared".to_string()
+                    }
+                ),
+                detail: format!("spec={} rpm={}", spec_name, package.name),
+            });
+        }
+    }
+
+    if !meta.autochangelog {
+        let mut spec_entries: Vec<String> = meta
+            .changelog
+            .iter()
+            .map(|e| normalize_changelog_entry(&e.header, &e.body))
+            .collect();
+        let mut rpm_entries: Vec<String> = package
+            .changelog
+            .iter()
+            .map(|e| normalize_changelog_entry(&e.name, &e.text))
+            .collect();
+        spec_entries.sort();
+        rpm_entries.sort();
+        if spec_entries != rpm_entries {
+            // Multiset difference, for a message that names the first
+            // entry each side has that the other lacks.
+            let mut unmatched_rpm = rpm_entries.clone();
+            let mut spec_only: Vec<&String> = Vec::new();
+            for entry in &spec_entries {
+                match unmatched_rpm.iter().position(|e| e == entry) {
+                    Some(at) => {
+                        unmatched_rpm.remove(at);
+                    }
+                    None => spec_only.push(entry),
+                }
+            }
+            let mut detail_fields: Vec<&str> = vec!["spec-binary-changelog"];
+            detail_fields.extend(spec_entries.iter().map(String::as_str));
+            detail_fields.push("--rpm--");
+            detail_fields.extend(rpm_entries.iter().map(String::as_str));
+            let diff = fnv1a_64(&detail_fields, 0xcbf2_9ce4_8422_2325);
+            let mut message = format!(
+                "Changelog differs between spec ({} entr{}) and binary RPM ({} entr{}); regenerated or stale spec, or wrong spec/binary pair",
+                spec_entries.len(),
+                if spec_entries.len() == 1 { "y" } else { "ies" },
+                rpm_entries.len(),
+                if rpm_entries.len() == 1 { "y" } else { "ies" },
+            );
+            if let Some(entry) = spec_only.first() {
+                message.push_str(&format!(
+                    "; first spec-only entry: '{}'",
+                    truncate_for_message(entry)
+                ));
+            }
+            if let Some(entry) = unmatched_rpm.first() {
+                message.push_str(&format!(
+                    "; first binary-only entry: '{}'",
+                    truncate_for_message(entry)
+                ));
+            }
+            violations.push(AuditViolation {
+                rule_name: "spec_binary",
+                rule_id: RULE_SPEC_BINARY_CHANGELOG_MISMATCH,
+                severity: severity.to_string(),
+                message,
+                detail: format!(
+                    "spec_entries={} rpm_entries={} diff={diff:016x}",
+                    spec_entries.len(),
+                    rpm_entries.len()
+                ),
+            });
+        }
+    }
+
+    violations
 }
 
 /// Normalise an artifact path for SARIF URIs and fingerprinting: forward

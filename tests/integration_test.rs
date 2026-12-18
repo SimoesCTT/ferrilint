@@ -172,3 +172,185 @@ fn test_rpm_rejects_out_of_bounds_entry_and_missing_name() {
     rpm.extend_from_slice(&main);
     assert_eq!(parse_rpm(&rpm), Err(RpmError::MissingTag("name")));
 }
+
+// --- Spec-vs-binary comparison (renamed package / regenerated spec) ------
+
+use ferrilint::rules::{
+    compare_spec_binary, export_sarif, Baseline, RULE_SPEC_BINARY_CHANGELOG_MISMATCH,
+    RULE_SPEC_BINARY_NAME_MISMATCH,
+};
+
+fn rpm_header_counted(entries: &[(u32, u32, u32, &[u8])]) -> Vec<u8> {
+    // entries: (tag, type, count, raw store bytes)
+    let mut store = Vec::new();
+    let mut index = Vec::new();
+    for (tag, ty, count, bytes) in entries {
+        index.extend_from_slice(&tag.to_be_bytes());
+        index.extend_from_slice(&ty.to_be_bytes());
+        index.extend_from_slice(&(store.len() as u32).to_be_bytes());
+        index.extend_from_slice(&count.to_be_bytes());
+        store.extend_from_slice(bytes);
+    }
+    let mut out = vec![0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0];
+    out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+    out.extend_from_slice(&(store.len() as u32).to_be_bytes());
+    out.extend_from_slice(&index);
+    out.extend_from_slice(&store);
+    out
+}
+
+fn string_array(values: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for value in values {
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+/// Synthetic binary RPM fixture with a chosen name and changelog, as in
+/// the fixture pair for a renamed package / regenerated spec.
+fn synthetic_binary_rpm(name: &str, changelog: &[(&str, &str)]) -> Vec<u8> {
+    let mut lead = vec![0xed, 0xab, 0xee, 0xdb, 3, 0, 0, 0, 0, 1];
+    lead.resize(96, 0);
+    let sig = rpm_header(&[]);
+    let name_bytes = string_array(&[name]);
+    let times: Vec<u8> = changelog
+        .iter()
+        .enumerate()
+        .flat_map(|(i, _)| (1_765_000_000u32 - i as u32 * 86_400).to_be_bytes())
+        .collect();
+    let names = string_array(&changelog.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+    let texts = string_array(&changelog.iter().map(|(_, t)| *t).collect::<Vec<_>>());
+    let count = changelog.len() as u32;
+    let main = rpm_header_counted(&[
+        (1000, 6, 1, &name_bytes),
+        (1001, 6, 1, b"1.2.3\0"),
+        (1002, 6, 1, b"1\0"),
+        (1022, 6, 1, b"x86_64\0"),
+        (1080, 4, count, &times),
+        (1081, 8, count, &names),
+        (1082, 8, count, &texts),
+    ]);
+    let mut rpm = lead;
+    rpm.extend_from_slice(&sig);
+    while rpm.len() % 8 != 0 {
+        rpm.push(0);
+    }
+    rpm.extend_from_slice(&main);
+    rpm.extend_from_slice(b"070701trailer");
+    rpm
+}
+
+const WIDGET_SPEC: &str = "\
+Name:           widget
+Version:        1.2.3
+Release:        1
+Summary:        A widget
+License:        MIT
+
+%package devel
+Summary:        Development files
+
+%description
+A widget.
+
+%changelog
+* Tue Dec 16 2025 A U Thor <a@example.com> - 1.2.3-1
+- Fix the sprocket
+- Update docs
+* Mon Dec 01 2025 A U Thor <a@example.com> - 1.2.2-1
+- Initial release
+";
+
+const WIDGET_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "A U Thor <a@example.com> - 1.2.3-1",
+        "- Fix the sprocket\n- Update docs",
+    ),
+    ("A U Thor <a@example.com> - 1.2.2-1", "- Initial release"),
+];
+
+#[test]
+fn test_rpm_changelog_tags_parse() {
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget", WIDGET_CHANGELOG)).unwrap();
+    assert_eq!(pkg.changelog.len(), 2);
+    assert_eq!(pkg.changelog[0].name, "A U Thor <a@example.com> - 1.2.3-1");
+    assert_eq!(pkg.changelog[0].text, "- Fix the sprocket\n- Update docs");
+    assert_eq!(pkg.changelog[0].time, Some(1_765_000_000));
+    assert_eq!(pkg.changelog[1].time, Some(1_765_000_000 - 86_400));
+}
+
+#[test]
+fn test_compare_matching_spec_and_binary_is_clean() {
+    // Header text without bullets must still match the spec's bullets.
+    let changelog = [
+        ("A U Thor <a@example.com> - 1.2.3-1", "Fix the sprocket\nUpdate docs"),
+        ("A U Thor <a@example.com> - 1.2.2-1", "Initial release"),
+    ];
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget", &changelog)).unwrap();
+    assert!(compare_spec_binary(WIDGET_SPEC, &pkg, "warning").is_empty());
+}
+
+#[test]
+fn test_compare_renamed_package_flagged() {
+    // Spec says `widget`; the binary was built after a rename to
+    // `widget-ng`. Changelog is identical, so only the name diverges.
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget-ng", WIDGET_CHANGELOG)).unwrap();
+    let findings = compare_spec_binary(WIDGET_SPEC, &pkg, "warning");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].rule_id, RULE_SPEC_BINARY_NAME_MISMATCH);
+    assert_eq!(findings[0].detail, "spec=widget rpm=widget-ng");
+    assert!(findings[0].message.contains("widget-ng"));
+
+    // The finding flows through SARIF and baselines like any other.
+    let violations = vec![("widget-ng.rpm".to_string(), findings)];
+    let sarif: serde_json::Value =
+        serde_json::from_str(&export_sarif(&violations)).unwrap();
+    let result = &sarif["runs"][0]["results"][0];
+    assert_eq!(result["ruleId"], RULE_SPEC_BINARY_NAME_MISMATCH);
+    assert_eq!(
+        result["partialFingerprints"]["ferrilint/v1"].as_str().unwrap().len(),
+        32
+    );
+    let baseline = Baseline::from_violations(&violations);
+    let (remaining, suppressed) = baseline.apply(&violations);
+    assert!(remaining.is_empty());
+    assert_eq!(suppressed, 1);
+}
+
+#[test]
+fn test_compare_subpackage_binary_is_not_a_rename() {
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget-devel", WIDGET_CHANGELOG)).unwrap();
+    assert!(compare_spec_binary(WIDGET_SPEC, &pkg, "warning").is_empty());
+}
+
+#[test]
+fn test_compare_regenerated_spec_changelog_flagged() {
+    // Same name, but the spec was regenerated after the build: its
+    // newest entry was rewritten and an older entry dropped.
+    let regenerated = WIDGET_SPEC.replace(
+        "- Fix the sprocket\n- Update docs",
+        "- Regenerated changelog entry",
+    );
+    let regenerated = regenerated.replace(
+        "* Mon Dec 01 2025 A U Thor <a@example.com> - 1.2.2-1\n- Initial release\n",
+        "",
+    );
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget", WIDGET_CHANGELOG)).unwrap();
+    let findings = compare_spec_binary(&regenerated, &pkg, "warning");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].rule_id, RULE_SPEC_BINARY_CHANGELOG_MISMATCH);
+    assert!(findings[0].detail.starts_with("spec_entries=1 rpm_entries=2 diff="));
+    assert!(findings[0].message.contains("spec-only"));
+    assert!(findings[0].message.contains("binary-only"));
+}
+
+#[test]
+fn test_compare_skips_macro_name_and_autochangelog() {
+    // Nothing here is comparable, so nothing may be flagged: the name
+    // is an unexpanded macro and the changelog is generated.
+    let spec = "Name: %{name}\nVersion: 1.2.3\n%changelog\n%autochangelog\n";
+    let pkg = parse_rpm(&synthetic_binary_rpm("widget-ng", WIDGET_CHANGELOG)).unwrap();
+    assert!(compare_spec_binary(spec, &pkg, "warning").is_empty());
+}

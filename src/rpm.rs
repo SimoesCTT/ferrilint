@@ -31,6 +31,9 @@ const TAG_LICENSE: u32 = 1014;
 const TAG_OS: u32 = 1021;
 const TAG_ARCH: u32 = 1022;
 const TAG_SOURCE_RPM: u32 = 1044;
+const TAG_CHANGELOG_TIME: u32 = 1080;
+const TAG_CHANGELOG_NAME: u32 = 1081;
+const TAG_CHANGELOG_TEXT: u32 = 1082;
 const TAG_PAYLOAD_FORMAT: u32 = 1124;
 const TAG_PAYLOAD_COMPRESSOR: u32 = 1125;
 const TAG_PAYLOAD_FLAGS: u32 = 1126;
@@ -131,6 +134,21 @@ impl PayloadCompression {
     }
 }
 
+/// One changelog entry from the main header, zipped from the parallel
+/// `CHANGELOGTIME` / `CHANGELOGNAME` / `CHANGELOGTEXT` arrays. Fields are
+/// empty/`None` when the corresponding array is shorter than the others,
+/// so a malformed package still parses and the divergence is visible to
+/// the spec-vs-binary comparison instead of hiding behind a parse error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpmChangelogEntry {
+    /// Unix timestamp from `CHANGELOGTIME`, when present.
+    pub time: Option<u32>,
+    /// Author line from `CHANGELOGNAME`, e.g. `A U Thor <a@example.com> - 1.0-1`.
+    pub name: String,
+    /// Entry body from `CHANGELOGTEXT`, usually `- bullet` lines.
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpmPackage {
     /// Package name from the main header (authoritative; the lead name
@@ -145,6 +163,9 @@ pub struct RpmPackage {
     pub summary: Option<String>,
     pub build_host: Option<String>,
     pub source_rpm: Option<String>,
+    /// Changelog entries in header order (newest first in a well-formed
+    /// package); empty when the package carries no changelog tags.
+    pub changelog: Vec<RpmChangelogEntry>,
     pub payload_format: Option<String>,
     /// Compressor named by the header tag, e.g. "xz" or "zstd".
     pub payload_compressor: Option<String>,
@@ -271,6 +292,71 @@ impl Header<'_> {
     fn required(&self, tag: u32, name: &'static str) -> Result<String, RpmError> {
         self.string(tag)?.ok_or(RpmError::MissingTag(name))
     }
+
+    /// All strings of a `STRING_ARRAY`/`I18N_STRING` entry, in store
+    /// order. A plain `STRING` entry yields a one-element vector. The
+    /// declared count is honoured but every string must be
+    /// NUL-terminated inside the store, so a corrupt count cannot read
+    /// past the header.
+    fn string_array(&self, tag: u32) -> Result<Vec<String>, RpmError> {
+        let Some(&(ty, off, count)) = self.entries.get(&tag) else {
+            return Ok(Vec::new());
+        };
+        match ty {
+            TYPE_STRING | TYPE_STRING_ARRAY | TYPE_I18N_STRING => {
+                let mut values = Vec::new();
+                let mut at = off;
+                for _ in 0..count.max(1) {
+                    let bytes = self
+                        .store
+                        .get(at..)
+                        .ok_or(RpmError::EntryOutOfBounds(tag))?;
+                    let end = bytes
+                        .iter()
+                        .position(|&b| b == 0)
+                        .ok_or(RpmError::UnterminatedString(tag))?;
+                    values.push(String::from_utf8_lossy(&bytes[..end]).into_owned());
+                    at += end + 1;
+                }
+                Ok(values)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// All values of an `INT32` array entry (e.g. `CHANGELOGTIME`).
+    fn int32_array(&self, tag: u32) -> Result<Vec<u32>, RpmError> {
+        let Some(&(ty, off, count)) = self.entries.get(&tag) else {
+            return Ok(Vec::new());
+        };
+        if ty != TYPE_INT32 {
+            return Ok(Vec::new());
+        }
+        let mut values = Vec::new();
+        for i in 0..count as usize {
+            let at = off + i * 4;
+            let bytes = self
+                .store
+                .get(at..at + 4)
+                .ok_or(RpmError::EntryOutOfBounds(tag))?;
+            values.push(be_u32(bytes, 0));
+        }
+        Ok(values)
+    }
+
+    fn changelog(&self) -> Result<Vec<RpmChangelogEntry>, RpmError> {
+        let times = self.int32_array(TAG_CHANGELOG_TIME)?;
+        let names = self.string_array(TAG_CHANGELOG_NAME)?;
+        let texts = self.string_array(TAG_CHANGELOG_TEXT)?;
+        let len = times.len().max(names.len()).max(texts.len());
+        Ok((0..len)
+            .map(|i| RpmChangelogEntry {
+                time: times.get(i).copied(),
+                name: names.get(i).cloned().unwrap_or_default(),
+                text: texts.get(i).cloned().unwrap_or_default(),
+            })
+            .collect())
+    }
 }
 
 /// Parse the lead, signature header, and main header of an RPM file.
@@ -305,6 +391,7 @@ pub fn parse_rpm(buf: &[u8]) -> Result<RpmPackage, RpmError> {
         summary: main.string(TAG_SUMMARY)?,
         build_host: main.string(TAG_BUILD_HOST)?,
         source_rpm: main.string(TAG_SOURCE_RPM)?,
+        changelog: main.changelog()?,
         payload_format: main.string(TAG_PAYLOAD_FORMAT)?,
         payload_compressor: main.string(TAG_PAYLOAD_COMPRESSOR)?,
         payload_flags: main.string(TAG_PAYLOAD_FLAGS)?,

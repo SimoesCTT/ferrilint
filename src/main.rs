@@ -1,7 +1,8 @@
 use clap::{Parser, Subcommand};
 use ferrilint::{audit_spec, parse_rpm, CpioReader, MacroContext, PayloadCompression};
 use ferrilint::rules::{
-    audit_binaries_parallel, export_sarif, Baseline, PolicyConfig, TargetBinary,
+    audit_binaries_parallel, compare_spec_binary, export_sarif, Baseline, PolicyConfig,
+    TargetBinary,
 };
 use rayon::prelude::*;
 use std::fs;
@@ -62,6 +63,20 @@ enum Commands {
     Rpm {
         #[arg(help = "Path to RPM package")]
         path: PathBuf,
+    },
+    /// Compare a spec against a binary RPM: renamed-package and
+    /// regenerated-spec (changelog divergence) findings
+    Compare {
+        #[arg(help = "Path to RPM spec file")]
+        spec: PathBuf,
+        #[arg(help = "Path to binary RPM package")]
+        rpm: PathBuf,
+        #[arg(long, help = "Export findings as SARIF report to specified path")]
+        sarif: Option<PathBuf>,
+        #[arg(long, help = "Suppress findings recorded in this baseline JSON file; only new findings are reported and fail the run")]
+        baseline: Option<PathBuf>,
+        #[arg(long, help = "Record current findings as a baseline JSON file and exit 0")]
+        write_baseline: Option<PathBuf>,
     },
     /// Audit ELF binary security properties (PIE, RELRO, NX, RPATH/RUNPATH)
     Elf {
@@ -322,6 +337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("  Summary:            {:?}", pkg.summary);
                     println!("  Build host:         {:?}", pkg.build_host);
                     println!("  Source RPM:         {:?}", pkg.source_rpm);
+                    println!("  Changelog entries:  {}", pkg.changelog.len());
                     println!("  Payload format:     {:?}", pkg.payload_format);
                     println!("  Payload compressor: {:?} (detected: {})", pkg.payload_compressor, pkg.payload_compression.as_str());
                     println!("  Payload offset:     {} ({} payload bytes)", pkg.payload_offset, data.len() - pkg.payload_offset);
@@ -331,6 +347,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("RPM parse error: {}", err);
                     std::process::exit(1);
                 }
+            }
+        }
+        Commands::Compare { spec, rpm, sarif, baseline, write_baseline } => {
+            let spec_content = fs::read_to_string(&spec)?;
+            let data = fs::read(&rpm)?;
+            let pkg = match parse_rpm(&data) {
+                Ok(pkg) => pkg,
+                Err(err) => {
+                    eprintln!("[ferrilint] {:?}: not a parseable RPM: {}", rpm, err);
+                    std::process::exit(2);
+                }
+            };
+            println!(
+                "[ferrilint] Comparing spec {:?} against binary {} ({:?})",
+                spec,
+                pkg.nevra(),
+                rpm
+            );
+            let artifact = rpm.to_string_lossy().into_owned();
+            let all_violations = vec![(
+                artifact,
+                compare_spec_binary(&spec_content, &pkg, "warning"),
+            )];
+
+            if let Some(baseline_path) = &write_baseline {
+                let recorded = Baseline::from_violations(&all_violations);
+                recorded.save_to_file(baseline_path)?;
+                println!(
+                    "[INFO] Wrote baseline with {} known finding(s) to {:?}",
+                    recorded.entries.len(),
+                    baseline_path
+                );
+            }
+            let (violations, suppressed) = match &baseline {
+                Some(baseline_path) if write_baseline.is_none() => {
+                    let known = Baseline::load_from_file(baseline_path)?;
+                    let (remaining, suppressed) = known.apply(&all_violations);
+                    println!(
+                        "[INFO] Baseline {:?} suppressed {} known violation(s)",
+                        baseline_path, suppressed
+                    );
+                    (remaining, suppressed)
+                }
+                _ => (
+                    all_violations
+                        .into_iter()
+                        .filter(|(_, viols)| !viols.is_empty())
+                        .collect(),
+                    0,
+                ),
+            };
+            if let Some(sarif_path) = sarif {
+                fs::write(&sarif_path, export_sarif(&violations))?;
+                println!("[INFO] Exported SARIF report to {:?}", sarif_path);
+            }
+
+            let mut total = 0;
+            for (path, viols) in &violations {
+                for v in viols {
+                    total += 1;
+                    println!("  [{}] {} {}: {}", v.severity.to_uppercase(), v.rule_id, path, v.message);
+                }
+            }
+            if total == 0 && suppressed > 0 {
+                println!("[PASS] No new spec/binary divergences; {} known finding(s) suppressed by baseline.", suppressed);
+            } else if total == 0 {
+                println!("[PASS] Spec and binary agree on package name and changelog");
+            } else {
+                println!("\n[SUMMARY] {} spec/binary divergence(s) found; {} suppressed by baseline.", total, suppressed);
+            }
+            if total > 0 && write_baseline.is_none() {
+                std::process::exit(1);
             }
         }
         Commands::Elf { path } => {

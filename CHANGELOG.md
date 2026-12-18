@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Spec-vs-binary comparison (`ferrilint compare <spec> <rpm>`): reports a
+  renamed package when the binary RPM name matches neither the spec
+  `Name:` nor any `%package` subpackage
+  (`ferrilint.spec-binary.name-mismatch`), and a regenerated spec when
+  `%changelog` entries differ from the binary header's
+  `CHANGELOGNAME`/`CHANGELOGTEXT` entries
+  (`ferrilint.spec-binary.changelog-mismatch`). The RPM parser now reads
+  the changelog tags; macro-valued names and `%autochangelog` are skipped
+  rather than guessed. Findings use the same SARIF `ruleId`/
+  `partialFingerprints` and `--baseline`/`--write-baseline` machinery as
+  policy findings.
+
 - SARIF results now carry stable per-check rule IDs
   (`ferrilint.elf.missing-pie`, `ferrilint.elf.inadequate-relro`,
   `ferrilint.elf.missing-nx`, `ferrilint.path.deprecated-rpath`,

@@ -105,7 +105,11 @@ Scan with a relative path (as above) so artifact paths — and therefore
 fingerprints and baselines — are identical on every machine. A finding's
 fingerprint ignores severity and message wording, so re-grading a policy
 does not resurrect baselined findings; a changed RELRO status or RUNPATH
-value is a new finding. Re-run `--write-baseline` to refresh the known set.
+value is a new finding. Baselines also record a loose key (rule, detail,
+and content hash, no path), so renaming an artifact with identical
+content — or regenerating it with only build host/date changed — keeps
+its known findings suppressed; genuinely changed content surfaces.
+Re-run `--write-baseline` to refresh the known set.
 
 Expand RPM macros in a spec file:
 

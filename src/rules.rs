@@ -393,11 +393,124 @@ pub fn violation_fingerprint(artifact: &str, violation: &AuditViolation) -> Stri
     format!("{hi:016x}{lo:016x}")
 }
 
+/// Strip volatile build metadata (build host, build/generated dates,
+/// changelog header dates) from text before it is hashed for the loose
+/// baseline key. A regenerated spec or a rebuild on another host changes
+/// only these fields; everything else still distinguishes the content.
+/// Lines naming a build host/date are dropped whole, `host=`/`date=` style
+/// tokens are blanked, and a spec `%changelog` header (`* Wday Mon DD YYYY
+/// author - version`) keeps only the author/version part.
+pub fn normalize_volatile_text(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("build host")
+            || lower.contains("buildhost")
+            || lower.contains("build date")
+            || lower.contains("build time")
+            || lower.contains("generated on")
+            || lower.contains("generated at")
+        {
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("* ") {
+            // Spec changelog header: drop the leading date tokens
+            // (weekday, month, day, year) when they look like a date.
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            if tokens.len() > 4
+                && tokens[3].len() == 4
+                && tokens[3].chars().all(|c| c.is_ascii_digit())
+            {
+                out.push(format!("* {}", tokens[4..].join(" ")));
+                continue;
+            }
+        }
+        let mut cleaned: Vec<String> = Vec::new();
+        for token in line.split_whitespace() {
+            let t = token.to_ascii_lowercase();
+            if t.starts_with("host=")
+                || t.starts_with("hostname=")
+                || t.starts_with("build-host=")
+                || t.starts_with("buildhost=")
+                || t.starts_with("date=")
+                || t.starts_with("build-date=")
+                || t.starts_with("timestamp=")
+            {
+                if let Some(eq) = token.find('=') {
+                    cleaned.push(format!("{}=<volatile>", &token[..eq]));
+                }
+            } else {
+                cleaned.push(token.to_string());
+            }
+        }
+        out.push(cleaned.join(" "));
+    }
+    out.join("\n")
+}
+
+fn fnv1a_64_bytes(bytes: &[u8], mut hash: u64) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    for byte in (bytes.len() as u64).to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// Content identity of an artifact file for the loose baseline key: a
+/// 128-bit FNV-1a hex hash of the file bytes, with volatile build
+/// host/date text normalised away first when the file is UTF-8 text.
+/// `None` when the file cannot be read (the loose key then simply does
+/// not apply and matching falls back to the strict fingerprint).
+pub fn artifact_content_hash(path: &str) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let normalized: Vec<u8> = match std::str::from_utf8(&bytes) {
+        Ok(text) => normalize_volatile_text(text).into_bytes(),
+        Err(_) => bytes,
+    };
+    let hi = fnv1a_64_bytes(&normalized, 0xcbf2_9ce4_8422_2325);
+    let lo = fnv1a_64_bytes(&normalized, 0x8422_2325_cbf2_9ce4);
+    Some(format!("{hi:016x}{lo:016x}"))
+}
+
+/// Loose identity of one finding, for baseline carry-over when an
+/// artifact is renamed: rule ID + volatile-normalised detail + content
+/// hash, with no artifact path. Identical content under a new name (or
+/// regenerated with only build host/date changed) keeps the same loose
+/// key; genuinely changed content does not. The strict
+/// [`violation_fingerprint`] remains the primary key and the SARIF
+/// identity; this is only a baseline fallback.
+pub fn violation_loose_fingerprint(content_hash: &str, violation: &AuditViolation) -> String {
+    let detail = normalize_volatile_text(&violation.detail);
+    let fields: [&str; 4] = [
+        "ferrilint-loose-v1",
+        violation.rule_id,
+        &detail,
+        content_hash,
+    ];
+    let hi = fnv1a_64(&fields, 0xcbf2_9ce4_8422_2325);
+    let lo = fnv1a_64(&fields, 0x8422_2325_cbf2_9ce4);
+    format!("{hi:016x}{lo:016x}")
+}
+
 /// One known finding recorded in a baseline file. `fingerprint` is the
 /// matching key; the other fields are for human review in version control.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineEntry {
     pub fingerprint: String,
+    /// Loose (rename-carry-over) key; empty in baselines written before
+    /// loose keys existed, which then match on the strict key only.
+    #[serde(
+        rename = "looseFingerprint",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub loose_fingerprint: String,
     #[serde(rename = "ruleId")]
     pub rule_id: String,
     pub artifact: String,
@@ -426,12 +539,18 @@ impl Baseline {
     pub fn from_violations(violations: &[(String, Vec<AuditViolation>)]) -> Self {
         let mut by_fingerprint: BTreeMap<String, BaselineEntry> = BTreeMap::new();
         for (path, viols) in violations {
+            let content_hash = artifact_content_hash(path);
             for v in viols {
                 let fingerprint = violation_fingerprint(path, v);
+                let loose_fingerprint = content_hash
+                    .as_deref()
+                    .map(|hash| violation_loose_fingerprint(hash, v))
+                    .unwrap_or_default();
                 by_fingerprint
                     .entry(fingerprint.clone())
                     .or_insert_with(|| BaselineEntry {
                         fingerprint,
+                        loose_fingerprint,
                         rule_id: v.rule_id.to_string(),
                         artifact: normalize_artifact_uri(path),
                         message: v.message.clone(),
@@ -479,7 +598,21 @@ impl Baseline {
 
     pub fn contains(&self, artifact: &str, violation: &AuditViolation) -> bool {
         let fingerprint = violation_fingerprint(artifact, violation);
-        self.entries.iter().any(|e| e.fingerprint == fingerprint)
+        if self.entries.iter().any(|e| e.fingerprint == fingerprint) {
+            return true;
+        }
+        // Loose fallback: same rule/detail on identical (volatile-
+        // normalised) content under a different name still counts as
+        // the known finding.
+        match artifact_content_hash(artifact) {
+            Some(hash) => {
+                let loose = violation_loose_fingerprint(&hash, violation);
+                self.entries
+                    .iter()
+                    .any(|e| !e.loose_fingerprint.is_empty() && e.loose_fingerprint == loose)
+            }
+            None => false,
+        }
     }
 
     /// Remove baselined findings. Returns the remaining (new) findings,
@@ -494,13 +627,31 @@ impl Baseline {
             .iter()
             .map(|e| e.fingerprint.as_str())
             .collect();
+        let known_loose: BTreeSet<&str> = self
+            .entries
+            .iter()
+            .map(|e| e.loose_fingerprint.as_str())
+            .filter(|f| !f.is_empty())
+            .collect();
         let mut suppressed = 0usize;
         let mut remaining = Vec::new();
         for (path, viols) in violations {
+            let content_hash = if known_loose.is_empty() {
+                None
+            } else {
+                artifact_content_hash(path)
+            };
             let kept: Vec<AuditViolation> = viols
                 .iter()
                 .filter(|v| {
-                    let known_finding = known.contains(violation_fingerprint(path, v).as_str());
+                    let strict = known.contains(violation_fingerprint(path, v).as_str());
+                    let loose = match &content_hash {
+                        Some(hash) => {
+                            known_loose.contains(violation_loose_fingerprint(hash, v).as_str())
+                        }
+                        None => false,
+                    };
+                    let known_finding = strict || loose;
                     if known_finding {
                         suppressed += 1;
                     }
@@ -770,5 +921,96 @@ mod tests {
         let (remaining, suppressed) = empty.apply(&sample());
         assert_eq!(suppressed, 0);
         assert_eq!(remaining.len(), 2);
+    }
+
+    fn temp_artifact(name: &str, contents: &str) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "ferrilint-loose-test-{}-{name}",
+            std::process::id()
+        ));
+        fs::write(&path, contents).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn baseline_loose_key_carries_over_rename_with_identical_content() {
+        let body = "Name: demo\nBuild Host: builder-1\n%changelog\n* Sat Dec 19 2026 A U Thor <a@example.com> - 1.0-1\n- Fix\n";
+        let original = temp_artifact("original.spec", body);
+        let violations = vec![(
+            original.clone(),
+            vec![violation(RULE_MISSING_PIE, "")],
+        )];
+        let baseline = Baseline::from_violations(&violations);
+        assert!(!baseline.entries[0].loose_fingerprint.is_empty());
+
+        // Renamed, identical content: strict key differs, loose carries.
+        let renamed = temp_artifact("renamed.spec", body);
+        let (remaining, suppressed) = baseline.apply(&vec![(
+            renamed.clone(),
+            vec![violation(RULE_MISSING_PIE, "")],
+        )]);
+        assert_eq!(suppressed, 1);
+        assert!(remaining.is_empty());
+        assert!(baseline.contains(&renamed, &violation(RULE_MISSING_PIE, "")));
+
+        // Renamed with only volatile build host/date changed: still known.
+        let regenerated = temp_artifact(
+            "regenerated.spec",
+            "Name: demo\nBuild Host: builder-2\n%changelog\n* Sun Dec 20 2026 A U Thor <a@example.com> - 1.0-1\n- Fix\n",
+        );
+        let (remaining, suppressed) = baseline.apply(&vec![(
+            regenerated.clone(),
+            vec![violation(RULE_MISSING_PIE, "")],
+        )]);
+        assert_eq!(suppressed, 1);
+        assert!(remaining.is_empty());
+
+        // Renamed with genuinely changed content: resurfaces.
+        let changed = temp_artifact("changed.spec", "Name: demo\n%changelog\n- Other\n");
+        let (remaining, suppressed) = baseline.apply(&vec![(
+            changed.clone(),
+            vec![violation(RULE_MISSING_PIE, "")],
+        )]);
+        assert_eq!(suppressed, 0);
+        assert_eq!(remaining.len(), 1);
+
+        for path in [original, renamed, regenerated, changed] {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn baseline_without_loose_keys_still_loads_and_matches_strictly() {
+        // Baseline file in the pre-loose-key format.
+        let v = violation(RULE_MISSING_PIE, "");
+        let strict = violation_fingerprint("bin/app", &v);
+        let text = format!(
+            r#"{{"version": 1, "tool": "ferrilint", "entries": [{{"fingerprint": "{strict}", "ruleId": "{}", "artifact": "bin/app", "message": "m"}}]}}"#,
+            RULE_MISSING_PIE
+        );
+        let baseline = Baseline::from_json(&text).unwrap();
+        assert!(baseline.entries[0].loose_fingerprint.is_empty());
+        let (remaining, suppressed) =
+            baseline.apply(&vec![("bin/app".to_string(), vec![v.clone()])]);
+        assert_eq!(suppressed, 1);
+        assert!(remaining.is_empty());
+        // No loose key recorded, so a rename does not carry over.
+        let (remaining, suppressed) =
+            baseline.apply(&vec![("bin/renamed".to_string(), vec![v])]);
+        assert_eq!(suppressed, 0);
+        assert_eq!(remaining.len(), 1);
+    }
+
+    #[test]
+    fn normalize_volatile_text_strips_host_and_dates_only() {
+        let a = normalize_volatile_text(
+            "Name: demo host=builder-1 date=2026-12-19\nBuild Host: x\n* Sat Dec 19 2026 A U Thor <a@example.com> - 1.0-1\n- Fix\n",
+        );
+        let b = normalize_volatile_text(
+            "Name: demo host=builder-2 date=2026-12-20\nBuild Host: y\n* Sun Dec 20 2026 A U Thor <a@example.com> - 1.0-1\n- Fix\n",
+        );
+        assert_eq!(a, b);
+        assert!(a.contains("Name: demo"));
+        assert!(a.contains("- Fix"));
     }
 }

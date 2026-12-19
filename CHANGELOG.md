@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Baseline loose keys: `--write-baseline` now also records a
+  `looseFingerprint` per finding (rule ID + volatile-normalised detail +
+  artifact content hash, no path). `--baseline` suppresses a finding
+  when either the strict fingerprint matches or the loose key does, so
+  renaming an artifact with identical content — or regenerating it with
+  only build host/date changed — no longer resurrects known findings,
+  while genuinely changed content still surfaces. Baselines written
+  before loose keys load unchanged and match strictly only.
+
+
 - Spec-vs-binary comparison (`ferrilint compare <spec> <rpm>`): reports a
   renamed package when the binary RPM name matches neither the spec
   `Name:` nor any `%package` subpackage

@@ -1,3 +1,9 @@
+
+<!-- payhip-funnel -->
+> **▶ Get Linux ferrilint ready to use:** [Buy on Payhip — instant download](https://payhip.com/b/UzBgk?utm_source=github&utm_medium=readme&utm_campaign=ferrilint) · Support: amexsimoes@gmail.com
+> Prefer building from source? This repo has you covered — see the install/build docs below.
+<!-- /payhip-funnel -->
+
 <p align="center"><img src="assets/banner.svg" alt="ferrilint — RPM and ELF security auditing in Rust" width="100%"></p>
 
 <p align="center">

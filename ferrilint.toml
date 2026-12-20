@@ -7,6 +7,7 @@ severity = "error"
 require_pie = true
 require_full_relro = true
 require_nx = true
+require_stack_canary = true
 
 [rules.path_policies]
 severity = "warning"

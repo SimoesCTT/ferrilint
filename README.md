@@ -15,7 +15,7 @@
 
 > **Audit RPM spec files and ELF hardening without linking C libraries.**
 > ferrilint parses specs, expands macros, walks CPIO archives, and checks
-> PIE, RELRO, NX, executable-stack, RPATH, and RUNPATH properties in parallel.
+> PIE, RELRO, NX, stack-canary, executable-stack, RPATH, and RUNPATH properties in parallel.
 
 # ferrilint
 
@@ -38,7 +38,9 @@ CI pipelines.
   Signatures are counted, not verified, and compressed payloads are
   not decompressed yet.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
-  for PIE, RELRO, NX, RPATH, and RUNPATH properties.
+  for PIE, RELRO, NX, stack canary (`__stack_chk_fail`/`__stack_chk_guard`
+  dynamic-symbol evidence; fully static binaries have no dynamic symbols
+  to check), RPATH, and RUNPATH properties.
 - **Spec-vs-binary comparison (`compare`):** checks a binary RPM against
   the spec it supposedly came from — a binary name matching neither the
   spec `Name:` nor any `%package` subpackage (renamed package,
@@ -156,6 +158,7 @@ severity = "error"
 require_pie = true
 require_full_relro = true
 require_nx = true
+require_stack_canary = true
 
 [rules.path_policies]
 severity = "warning"

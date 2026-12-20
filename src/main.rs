@@ -429,6 +429,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("  PIE:        {}", audit.is_pie);
                     println!("  RELRO:      {:?}", audit.relro);
                     println!("  NX:         {}", audit.has_nx);
+                    println!("  Canary:     {}", audit.has_stack_canary);
                     println!("  Exec Stack: {}", audit.stack_executable);
                     println!("  Has RPATH:  {}", audit.has_rpath);
                     println!("  RUNPATH:    {:?}", audit.runpath);

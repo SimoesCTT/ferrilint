@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Stack-canary detection: the ELF audit now scans the dynamic symbol
+  table for `__stack_chk_fail`/`__stack_chk_guard` (symbol count from
+  DT_HASH `nchain` or derived from DT_GNU_HASH; DT_STRTAB/DT_SYMTAB
+  virtual addresses translated through PT_LOAD, so non-PIE layouts
+  read correctly — RUNPATH reading uses the same translation). New
+  policy rule `ferrilint.elf.missing-stack-canary`, gated by
+  `require_stack_canary` (defaults to false; older policy files load
+  unchanged), and `ferrilint elf` prints the canary status. Fully
+  static/stripped binaries have no dynamic symbols and report no
+  canary evidence. Also fixed full-RELRO detection to read the real
+  DT_FLAGS/DT_FLAGS_1 bind-now bits (it previously tested unrelated
+  dynamic tags).
+
 - Baseline loose keys: `--write-baseline` now also records a
   `looseFingerprint` per finding (rule ID + volatile-normalised detail +
   artifact content hash, no path). `--baseline` suppresses a finding

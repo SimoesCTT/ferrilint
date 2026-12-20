@@ -32,6 +32,10 @@ pub struct ElfHardeningRule {
     pub require_pie: bool,
     pub require_full_relro: bool,
     pub require_nx: bool,
+    /// Require stack-canary symbol evidence. Defaults to false so
+    /// policy files written before this check existed load unchanged.
+    #[serde(default)]
+    pub require_stack_canary: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,6 +59,7 @@ pub struct RuleInfo {
 pub const RULE_MISSING_PIE: &str = "ferrilint.elf.missing-pie";
 pub const RULE_INADEQUATE_RELRO: &str = "ferrilint.elf.inadequate-relro";
 pub const RULE_MISSING_NX: &str = "ferrilint.elf.missing-nx";
+pub const RULE_MISSING_STACK_CANARY: &str = "ferrilint.elf.missing-stack-canary";
 pub const RULE_DEPRECATED_RPATH: &str = "ferrilint.path.deprecated-rpath";
 pub const RULE_FORBIDDEN_RUNPATH: &str = "ferrilint.path.forbidden-runpath";
 pub const RULE_SPEC_BINARY_NAME_MISMATCH: &str = "ferrilint.spec-binary.name-mismatch";
@@ -76,6 +81,11 @@ pub const RULES: &[RuleInfo] = &[
         id: RULE_MISSING_NX,
         name: "MissingNx",
         short_description: "ELF binary lacks a non-executable stack (NX)",
+    },
+    RuleInfo {
+        id: RULE_MISSING_STACK_CANARY,
+        name: "MissingStackCanary",
+        short_description: "ELF binary has no stack-canary symbol (__stack_chk_fail/__stack_chk_guard) in its dynamic symbol table",
     },
     RuleInfo {
         id: RULE_DEPRECATED_RPATH,
@@ -159,6 +169,15 @@ pub fn evaluate_elf_audit(config: &PolicyConfig, target: &TargetBinary) -> Vec<A
                 rule_id: RULE_MISSING_NX,
                 severity: hardening.severity.clone(),
                 message: "Missing NX (Non-executable stack) protection".to_string(),
+                detail: String::new(),
+            });
+        }
+        if hardening.require_stack_canary && !audit.has_stack_canary {
+            violations.push(AuditViolation {
+                rule_name: "elf_hardening",
+                rule_id: RULE_MISSING_STACK_CANARY,
+                severity: hardening.severity.clone(),
+                message: "Missing stack canary (no __stack_chk_fail/__stack_chk_guard dynamic symbol)".to_string(),
                 detail: String::new(),
             });
         }
@@ -811,6 +830,7 @@ mod tests {
             require_pie = true
             require_full_relro = true
             require_nx = true
+            require_stack_canary = true
             [rules.path_policies]
             severity = "warning"
             forbid_rpath = true
@@ -825,6 +845,7 @@ mod tests {
                 relro: RelroStatus::Partial,
                 stack_executable: true,
                 has_nx: false,
+                has_stack_canary: false,
                 has_rpath: true,
                 runpath: Some("/opt/lib".to_string()),
             },
@@ -839,6 +860,7 @@ mod tests {
                 RULE_MISSING_PIE,
                 RULE_INADEQUATE_RELRO,
                 RULE_MISSING_NX,
+                RULE_MISSING_STACK_CANARY,
                 RULE_DEPRECATED_RPATH,
                 RULE_FORBIDDEN_RUNPATH,
             ]

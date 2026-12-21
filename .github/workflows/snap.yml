@@ -11,8 +11,13 @@ jobs:
       - name: Install snapcraft
         run: sudo snap install snapcraft --classic
       - name: Build snap
-        run: snapcraft pack --destructive-mode --verbose
+        run: |
+          snapcraft --version
+          snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: snap
-          path: '*.snap'
+          name: snap-build
+          path: |
+            *.snap
+            snapcraft.log

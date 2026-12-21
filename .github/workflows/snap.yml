@@ -13,7 +13,7 @@ jobs:
       - name: Build snap
         run: |
           set -o pipefail
-          snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

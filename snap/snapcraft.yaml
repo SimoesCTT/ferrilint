@@ -1,0 +1,29 @@
+name: ferrilint
+base: core24
+version: '0.1.0'
+summary: RPM spec, CPIO and ELF auditor written in Rust
+description: |
+  ferrilint audits RPM spec files, CPIO archives and ELF binaries for
+  packaging defects: weak permissions, missing hardening flags (RELRO,
+  stack canary, PIE), suspicious scriptlets, insecure HTTP sources and
+  hygiene issues, with a scored report.
+
+  Published by SimoesCTT under the ferrilint Source-Available Licence 1.0.
+  Individual use is open; Linux distributions may not package or
+  redistribute ferrilint without prior written permission. This snap is
+  published by the author.
+
+  Source: https://github.com/SimoesCTT/ferrilint
+  Full product: https://payhip.com/b/UzBgk
+grade: stable
+confinement: strict
+license: LicenseRef-SimoesCTT-Source-Available-1.0
+apps:
+  ferrilint:
+    command: bin/ferrilint
+    plugs: [home]
+parts:
+  ferrilint:
+    plugin: rust
+    source: .
+    rust-features: []

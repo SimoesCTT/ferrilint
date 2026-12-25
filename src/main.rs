@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
-use ferrilint::{audit_spec, parse_rpm, CpioReader, MacroContext, PayloadCompression};
+use ferrilint::{
+    audit_spec, decompress_gzip, parse_rpm, CpioReader, MacroContext, PayloadCompression,
+};
 use ferrilint::rules::{
     audit_binaries_parallel, compare_spec_binary, export_sarif, Baseline, PolicyConfig,
     TargetBinary,
@@ -85,28 +87,42 @@ enum Commands {
     },
 }
 
+fn extract_elfs_from_cpio(source_path: &str, cpio: &[u8], targets: &mut Vec<TargetBinary>) {
+    for entry in CpioReader::new(cpio) {
+        if let Ok(e) = entry {
+            if let Ok(audit) = ferrilint::audit_elf(&e.data) {
+                targets.push(TargetBinary {
+                    path: format!("{}!{}", source_path, e.path),
+                    audit,
+                });
+            }
+        }
+    }
+}
+
 fn extract_elfs_from_bytes(source_path: &str, data: &[u8], targets: &mut Vec<TargetBinary>) {
     if source_path.ends_with(".rpm") {
         match parse_rpm(data) {
             Ok(pkg) => {
-                if pkg.payload_compression == PayloadCompression::UncompressedCpio {
-                    let reader = CpioReader::new(&data[pkg.payload_offset..]);
-                    for entry in reader {
-                        if let Ok(e) = entry {
-                            if let Ok(audit) = ferrilint::audit_elf(&e.data) {
-                                targets.push(TargetBinary {
-                                    path: format!("{}!{}", source_path, e.path),
-                                    audit,
-                                });
-                            }
-                        }
+                let payload = &data[pkg.payload_offset..];
+                match pkg.payload_compression {
+                    PayloadCompression::UncompressedCpio => {
+                        extract_elfs_from_cpio(source_path, payload, targets)
                     }
-                } else {
-                    eprintln!(
-                        "[ferrilint] {}: payload is {}-compressed; decompression not yet supported, ELF audit skipped",
-                        source_path,
-                        pkg.payload_compression.as_str()
-                    );
+                    PayloadCompression::Gzip => match decompress_gzip(payload) {
+                        Ok(cpio) => extract_elfs_from_cpio(source_path, &cpio, targets),
+                        Err(e) => eprintln!(
+                            "[ferrilint] {}: gzip payload failed to decompress ({}), ELF audit skipped",
+                            source_path, e
+                        ),
+                    },
+                    other => {
+                        eprintln!(
+                            "[ferrilint] {}: payload is {}-compressed; decompression not yet supported, ELF audit skipped",
+                            source_path,
+                            other.as_str()
+                        );
+                    }
                 }
             }
             Err(e) => eprintln!("[ferrilint] {}: not a parseable RPM: {}", source_path, e),

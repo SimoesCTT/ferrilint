@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- gzip payload decompression: `policy` now decompresses
+  gzip-compressed RPM payloads and audits the ELF binaries in the
+  CPIO archive inside, instead of skipping them. The decoder
+  (`src/gzip.rs`) is pure Rust, std-only — no new dependency and no
+  FFI — and fail-closed: stored/fixed/dynamic DEFLATE blocks,
+  multi-member streams, FEXTRA/FNAME/FCOMMENT/FHCRC header fields,
+  CRC-32 and ISIZE trailer verification, distances reaching before
+  the member start rejected, and a 256 MiB output cap against
+  decompression bombs. A payload that fails to decompress is
+  reported and skipped, never silently passed. xz/zstd/bzip2/lzma/lz4
+  payloads are still detected-only.
+
 - Stack-canary detection: the ELF audit now scans the dynamic symbol
   table for `__stack_chk_fail`/`__stack_chk_guard` (symbol count from
   DT_HASH `nchain` or derived from DT_GNU_HASH; DT_STRTAB/DT_SYMTAB

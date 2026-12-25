@@ -140,6 +140,26 @@ fn test_rpm_uncompressed_cpio_payload() {
 }
 
 #[test]
+fn test_rpm_gzip_payload_decompresses() {
+    // gzip member (Python zlib, mtime=0) of a repeated greeting; the
+    // policy path decompresses exactly this payload slice, then walks
+    // it as CPIO.
+    let payload: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 203, 72, 205, 201, 201, 87, 200, 64, 144, 58, 10, 105,
+        169, 69, 69, 153, 57, 153, 121, 37, 10, 233, 85, 153, 5, 10, 5, 137, 149, 57, 249, 137, 41,
+        138, 92, 25, 52, 81, 10, 0, 38, 197, 224, 48, 129, 0, 0, 0,
+    ];
+    let rpm = synthetic_rpm(payload);
+    let pkg = parse_rpm(&rpm).unwrap();
+    assert_eq!(pkg.payload_compression, PayloadCompression::Gzip);
+    let decompressed = ferrilint::decompress_gzip(&rpm[pkg.payload_offset..]).unwrap();
+    assert_eq!(
+        decompressed,
+        b"hello hello hello, ferrilint gzip payload!\n".repeat(3)
+    );
+}
+
+#[test]
 fn test_rpm_rejects_bad_magic_and_truncation() {
     let mut rpm = synthetic_rpm(b"070701");
     rpm[0] = 0;

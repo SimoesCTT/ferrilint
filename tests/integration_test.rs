@@ -160,6 +160,26 @@ fn test_rpm_gzip_payload_decompresses() {
 }
 
 #[test]
+fn test_rpm_lz4_payload_decompresses() {
+    // LZ4 frame (python-lz4/liblz4, content checksum on) of a
+    // repeated greeting; the policy path decompresses exactly this
+    // payload slice, then walks it as CPIO.
+    let hex = "04224d186c407e0000000000000077330000006768656c6c6f200600f70a2c2066657272696c696e74206c7a34207061796c6f6164210a24000230000f2a002b506f6164210a000000003ba74b2f";
+    let payload: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let rpm = synthetic_rpm(&payload);
+    let pkg = parse_rpm(&rpm).unwrap();
+    assert_eq!(pkg.payload_compression, PayloadCompression::Lz4);
+    let decompressed = ferrilint::decompress_lz4(&rpm[pkg.payload_offset..]).unwrap();
+    assert_eq!(
+        decompressed,
+        b"hello hello hello, ferrilint lz4 payload!\n".repeat(3)
+    );
+}
+
+#[test]
 fn test_rpm_rejects_bad_magic_and_truncation() {
     let mut rpm = synthetic_rpm(b"070701");
     rpm[0] = 0;

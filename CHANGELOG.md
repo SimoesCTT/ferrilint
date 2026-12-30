@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- LZ4 payload decompression: `policy` now also decompresses
+  LZ4-compressed RPM payloads and audits the ELF binaries in the
+  CPIO archive inside. The decoder (`src/lz4.rs`) is pure Rust,
+  std-only — no new dependency and no FFI — and fail-closed: frame
+  header/block/content xxHash-32 checksums verified when present,
+  linked and independent blocks (match offsets may not reach before
+  the frame, or before the block for independent blocks), skippable
+  and concatenated frames, declared block/content sizes enforced,
+  dictionary frames refused, and a 256 MiB output cap. A payload
+  that fails to decompress is reported and skipped, never silently
+  passed. xz/zstd/bzip2/lzma payloads are still detected-only.
+
 - gzip payload decompression: `policy` now decompresses
   gzip-compressed RPM payloads and audits the ELF binaries in the
   CPIO archive inside, instead of skipping them. The decoder
@@ -11,8 +23,7 @@
   CRC-32 and ISIZE trailer verification, distances reaching before
   the member start rejected, and a 256 MiB output cap against
   decompression bombs. A payload that fails to decompress is
-  reported and skipped, never silently passed. xz/zstd/bzip2/lzma/lz4
-  payloads are still detected-only.
+  reported and skipped, never silently passed.
 
 - Stack-canary detection: the ELF audit now scans the dynamic symbol
   table for `__stack_chk_fail`/`__stack_chk_guard` (symbol count from

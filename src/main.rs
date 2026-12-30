@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use ferrilint::{
-    audit_spec, decompress_gzip, parse_rpm, CpioReader, MacroContext, PayloadCompression,
+    audit_spec, decompress_gzip, decompress_lz4, parse_rpm, CpioReader, MacroContext, PayloadCompression,
 };
 use ferrilint::rules::{
     audit_binaries_parallel, compare_spec_binary, export_sarif, Baseline, PolicyConfig,
@@ -113,6 +113,13 @@ fn extract_elfs_from_bytes(source_path: &str, data: &[u8], targets: &mut Vec<Tar
                         Ok(cpio) => extract_elfs_from_cpio(source_path, &cpio, targets),
                         Err(e) => eprintln!(
                             "[ferrilint] {}: gzip payload failed to decompress ({}), ELF audit skipped",
+                            source_path, e
+                        ),
+                    },
+                    PayloadCompression::Lz4 => match decompress_lz4(payload) {
+                        Ok(cpio) => extract_elfs_from_cpio(source_path, &cpio, targets),
+                        Err(e) => eprintln!(
+                            "[ferrilint] {}: lz4 payload failed to decompress ({}), ELF audit skipped",
                             source_path, e
                         ),
                     },

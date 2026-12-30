@@ -36,14 +36,16 @@ CI pipelines.
   signature header, and main header, with payload offset and
   compression detection (gzip/bzip2/xz/lzma/zstd/lz4/uncompressed cpio).
   Signatures are counted, not verified.
-- **gzip payloads:** `policy` decompresses gzip-compressed RPM payloads
-  with a pure-Rust, std-only DEFLATE decoder (multi-member streams,
-  header extra/name/comment/CRC fields, CRC-32 + ISIZE verification,
-  256 MiB output cap) and walks the CPIO archive inside, so ELF
-  hardening is audited in gzip payloads exactly as in uncompressed
-  ones. xz/zstd/bzip2/lzma/lz4 payloads are detected but not yet
-  decompressed, and are reported as skipped rather than passed over
-  silently.
+- **gzip and LZ4 payloads:** `policy` decompresses gzip- and
+  LZ4-compressed RPM payloads with pure-Rust, std-only decoders
+  (gzip: multi-member streams, header extra/name/comment/CRC fields,
+  CRC-32 + ISIZE verification; LZ4: frame format with linked or
+  independent blocks, skippable/concatenated frames, header/block/
+  content xxHash-32 checksum verification; both capped at 256 MiB
+  output) and walks the CPIO archive inside, so ELF hardening is
+  audited in compressed payloads exactly as in uncompressed ones.
+  xz/zstd/bzip2/lzma payloads are detected but not yet decompressed,
+  and are reported as skipped rather than passed over silently.
 - **ELF security policy (`policy`):** audits binaries and shared libraries
   for PIE, RELRO, NX, stack canary (`__stack_chk_fail`/`__stack_chk_guard`
   dynamic-symbol evidence; fully static binaries have no dynamic symbols
@@ -179,9 +181,9 @@ ferrilint is an actively developed 0.1.x tool. The spec, macro, CPIO, and ELF
 auditing paths are usable today, and CI now verifies a fresh-clone build,
 tests, and CLI smoke checks. Current limitations are stated plainly:
 
-- RPM headers are parsed for real and gzip payloads are decompressed
-  and walked; xz/zstd/bzip2/lzma/lz4 payload decompression and
-  signature verification are next.
+- RPM headers are parsed for real and gzip/LZ4 payloads are
+  decompressed and walked; xz/zstd/bzip2/lzma payload decompression
+  and signature verification are next.
 - Spec auditing currently concentrates on hardened-build macros; broader
   packaging rules are planned.
 - Findings return a non-zero exit status, making the tool suitable for CI

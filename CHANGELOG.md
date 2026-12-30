@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-30
 
 - LZ4 payload decompression: `policy` now also decompresses
   LZ4-compressed RPM payloads and audits the ELF binaries in the

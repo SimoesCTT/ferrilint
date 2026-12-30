@@ -1,5 +1,5 @@
 Name:           ferrilint
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Lightning-fast native RPM linter and inspection suite in pure Rust
 
@@ -42,5 +42,7 @@ install -Dm 0644 ferrilint.toml %{buildroot}%{_sysconfdir}/ferrilint.toml
 %doc README.md LICENSING.md
 
 %changelog
+* Wed Dec 30 2026 Americo Simoes <simoes@samaramas.com> - 0.2.0-1
+- LZ4 and gzip RPM payload decompression, stack-canary detection (46 tests)
 * Fri Nov 20 2026 Americo Simoes <simoes@samaramas.com> - 0.1.0-1
 - Initial release of ferrilint native pure-Rust RPM linter and ELF security suite

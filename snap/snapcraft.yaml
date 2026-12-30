@@ -1,6 +1,6 @@
 name: ferrilint
 base: core24
-version: '0.1.0'
+version: '0.2.0'
 summary: RPM spec, CPIO and ELF auditor written in Rust
 description: |
   ferrilint audits RPM spec files, CPIO archives and ELF binaries for

@@ -3,6 +3,11 @@ on:
   workflow_dispatch:
   push:
     paths: ['snap/**', '.github/workflows/snap.yml']
+permissions:
+  contents: write
+concurrency:
+  group: ferrilint-snap-build
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -13,7 +18,8 @@ jobs:
       - name: Build snap
         run: |
           set -o pipefail
-          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { tail -c 3000 snapcraft.log | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          sudo snapcraft pack --destructive-mode --verbose 2>&1 | tee snapcraft.log || { grep -iE 'error|failed|exception|not found|invalid' snapcraft.log | tail -20 | while IFS= read -r l; do echo "::error::$l"; done; tail -5 snapcraft.log | while IFS= read -r l; do echo "::error::TAIL $l"; done; exit 1; }
+          ls -lh *.snap
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -21,3 +27,18 @@ jobs:
           path: |
             *.snap
             snapcraft.log
+      - name: Publish snap to snap-build release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view snap-build >/dev/null 2>&1 || gh release create snap-build --title "Snap build" --notes "Snap Store build artifact, published by the author."
+          current="$(ls *.snap)"
+          gh release view snap-build --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            case "$asset" in
+              ferrilint_*_amd64.snap)
+                if [ "$asset" != "$current" ]; then gh release delete-asset snap-build "$asset" --yes; fi
+                ;;
+            esac
+          done
+          gh release upload snap-build "$current" --clobber
